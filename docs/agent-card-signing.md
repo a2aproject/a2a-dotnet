@@ -42,7 +42,7 @@ Verification succeeds when at least one signature is valid under a key your reso
 
 ```csharp
 AgentCardKeyResolver resolver = (request, cancellationToken) =>
-    ValueTask.FromResult<AsymmetricAlgorithm?>(trustedKeys.Find(provider, request.KeyId));
+    ValueTask.FromResult<AgentCardKey?>(trustedKeys.Find(provider, request.KeyId));
 
 var result = await AgentCardSigning.VerifyAsync(card, resolver, new AgentCardVerificationOptions
 {
@@ -62,7 +62,7 @@ using var document = JsonDocument.Parse(await response.Content.ReadAsStreamAsync
 var result = await AgentCardSigning.VerifyAsync(document.RootElement, resolver);
 ```
 
-`AgentCardSigning.ImportPublicJsonWebKey` turns an `EC` or `RSA` JSON Web Key into an `ECDsa` or `RSA` instance for the resolver. The SDK does not dispose keys a resolver returns, so keep them in a cache you own rather than creating one per call.
+Keys are passed as `AgentCardKey`. `ECDsa` and `RSA` instances convert to it implicitly, so `Sign` and the resolver accept them directly, and a resolver can return `null` for a key it does not trust. `AgentCardSigning.ImportPublicJsonWebKey` turns an `EC` or `RSA` JSON Web Key into an `AgentCardKey`; disposing that key disposes the imported `ECDsa` or `RSA` instance. The SDK does not dispose keys a resolver returns, so keep them in a cache you own rather than creating one per call.
 
 When a card object or its signatures are malformed, verification does not throw: it returns a result with `IsVerified` set to `false` and the reasons in `Errors`. Errors quote header values with control characters removed, but they still contain text from the card, so treat them as untrusted when you log them.
 

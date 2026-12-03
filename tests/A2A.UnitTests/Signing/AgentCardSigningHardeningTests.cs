@@ -14,7 +14,7 @@ public sealed class AgentCardSigningHardeningTests : IDisposable
 
     public void Dispose() => _key.Dispose();
 
-    private AgentCardKeyResolver Resolver => (_, _) => ValueTask.FromResult<AsymmetricAlgorithm?>(_key);
+    private AgentCardKeyResolver Resolver => (_, _) => ValueTask.FromResult<AgentCardKey?>(_key);
 
     private static AgentCard SecuredCard()
     {
@@ -248,7 +248,7 @@ public sealed class AgentCardSigningHardeningTests : IDisposable
         AgentCardSigning.Sign(card, _key, "k").Protected =
             AgentCardSigning.Base64UrlEncode(Encoding.UTF8.GetBytes("{\"alg\":\"ES256\",\"kid\":\"a\\r\\nFAKE LOG LINE\"}"));
 
-        var result = await AgentCardSigning.VerifyAsync(card, (_, _) => ValueTask.FromResult<AsymmetricAlgorithm?>(null));
+        var result = await AgentCardSigning.VerifyAsync(card, (_, _) => ValueTask.FromResult<AgentCardKey?>(null));
 
         var error = Assert.Single(result.Errors);
         Assert.DoesNotContain('\n', error);

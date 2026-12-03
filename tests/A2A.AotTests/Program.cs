@@ -304,7 +304,7 @@ static async Task VerifyAgentCardSigningAsync()
         Skills = [new AgentSkill { Id = "s", Name = "s", Description = "s", Tags = ["t"] }],
     };
     AgentCardSigning.Sign(card, key, "aot-key");
-    AgentCardKeyResolver resolver = (_, _) => ValueTask.FromResult<System.Security.Cryptography.AsymmetricAlgorithm?>(key);
+    AgentCardKeyResolver resolver = (_, _) => ValueTask.FromResult<AgentCardKey?>(key);
 
     var fromModel = await AgentCardSigning.VerifyAsync(card, resolver).ConfigureAwait(false);
     var cardInfo = (JsonTypeInfo<AgentCard>)A2AJsonUtilities.DefaultOptions.GetTypeInfo(typeof(AgentCard));

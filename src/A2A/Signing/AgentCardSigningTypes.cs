@@ -34,11 +34,12 @@ public sealed class AgentCardVerificationOptions
 /// should map them to keys it already trusts for the agent's provider, and should only fetch a <c>jku</c> it
 /// has decided to trust. Expired or revoked keys must not be returned (A2A specification Section 8.4.3).
 /// The SDK does not dispose the returned key: the resolver keeps ownership, so return cached instances
-/// rather than creating one per call.
+/// rather than creating one per call. <see cref="ECDsa"/> and <see cref="RSA"/> instances convert implicitly
+/// to <see cref="AgentCardKey"/>.
 /// </remarks>
 /// <param name="request">The signature and the key parameters from its protected header.</param>
 /// <param name="cancellationToken">A token to cancel the lookup.</param>
-public delegate ValueTask<AsymmetricAlgorithm?> AgentCardKeyResolver(AgentCardSignatureKeyRequest request, CancellationToken cancellationToken);
+public delegate ValueTask<AgentCardKey?> AgentCardKeyResolver(AgentCardSignatureKeyRequest request, CancellationToken cancellationToken);
 
 /// <summary>The key parameters of an Agent Card signature, read from its protected header.</summary>
 /// <param name="Signature">The signature being verified.</param>

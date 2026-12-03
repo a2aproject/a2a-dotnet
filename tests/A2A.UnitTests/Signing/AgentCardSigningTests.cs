@@ -23,7 +23,7 @@ public class AgentCardSigningTests
             .Where(v => v.GetProperty("disposition").GetString() == "MUST-ACCEPT")
             .Select(v => v.GetProperty("id").GetString()!));
 
-    private static readonly AsymmetricAlgorithm s_testPublicKey = AgentCardSigning.ImportPublicJsonWebKey(TestKey.GetProperty("jwk"));
+    private static readonly AgentCardKey s_testPublicKey = AgentCardSigning.ImportPublicJsonWebKey(TestKey.GetProperty("jwk"));
 
     // The resolver keeps ownership of the keys it returns, so it hands out one cached instance.
     private static AgentCardKeyResolver TrustedTestKey(List<AgentCardSignatureKeyRequest>? requests = null) =>
@@ -142,7 +142,7 @@ public class AgentCardSigningTests
 
         card.Skills[0].Description = "Answers something else";
 
-        var result = await AgentCardSigning.VerifyAsync(card, (_, _) => ValueTask.FromResult<AsymmetricAlgorithm?>(key));
+        var result = await AgentCardSigning.VerifyAsync(card, (_, _) => ValueTask.FromResult<AgentCardKey?>(key));
         Assert.False(result.IsVerified);
     }
 
@@ -159,7 +159,7 @@ public class AgentCardSigningTests
         var card = ProbeCard();
         AgentCardSigning.Sign(card, key, "rsa-1", new() { Algorithm = algorithm });
 
-        var result = await AgentCardSigning.VerifyAsync(card, (_, _) => ValueTask.FromResult<AsymmetricAlgorithm?>(key));
+        var result = await AgentCardSigning.VerifyAsync(card, (_, _) => ValueTask.FromResult<AgentCardKey?>(key));
 
         Assert.True(result.IsVerified, string.Join("; ", result.Errors));
         Assert.Equal(algorithm, result.Algorithm);
@@ -174,7 +174,7 @@ public class AgentCardSigningTests
         var card = ProbeCard();
         AgentCardSigning.Sign(card, key, "ec", new() { Algorithm = algorithm });
 
-        var result = await AgentCardSigning.VerifyAsync(card, (_, _) => ValueTask.FromResult<AsymmetricAlgorithm?>(key));
+        var result = await AgentCardSigning.VerifyAsync(card, (_, _) => ValueTask.FromResult<AgentCardKey?>(key));
 
         Assert.True(result.IsVerified, string.Join("; ", result.Errors));
     }
@@ -199,7 +199,7 @@ public class AgentCardSigningTests
 
         var result = await AgentCardSigning.VerifyAsync(
             card,
-            (_, _) => ValueTask.FromResult<AsymmetricAlgorithm?>(key),
+            (_, _) => ValueTask.FromResult<AgentCardKey?>(key),
             new() { AllowedAlgorithms = ["PS256"] });
 
         Assert.False(result.IsVerified);
@@ -217,7 +217,7 @@ public class AgentCardSigningTests
 
         foreach (AsymmetricAlgorithm key in new AsymmetricAlgorithm[] { otherCurve, rsa })
         {
-            var result = await AgentCardSigning.VerifyAsync(card, (_, _) => ValueTask.FromResult<AsymmetricAlgorithm?>(key));
+            var result = await AgentCardSigning.VerifyAsync(card, (_, _) => ValueTask.FromResult<AgentCardKey?>(key));
             Assert.False(result.IsVerified);
         }
     }
@@ -236,7 +236,7 @@ public class AgentCardSigningTests
         var signed = AgentCardSigning.Sign(card, key, "k");
         signed.Protected = AgentCardSigning.Base64UrlEncode(Encoding.UTF8.GetBytes(header));
 
-        var result = await AgentCardSigning.VerifyAsync(card, (_, _) => ValueTask.FromResult<AsymmetricAlgorithm?>(key));
+        var result = await AgentCardSigning.VerifyAsync(card, (_, _) => ValueTask.FromResult<AgentCardKey?>(key));
 
         Assert.False(result.IsVerified);
         Assert.Contains(reason, Assert.Single(result.Errors), StringComparison.Ordinal);
@@ -253,7 +253,7 @@ public class AgentCardSigningTests
 
         var result = await AgentCardSigning.VerifyAsync(
             card,
-            (request, _) => ValueTask.FromResult<AsymmetricAlgorithm?>(request.KeyId == "current" ? trusted : null));
+            (request, _) => ValueTask.FromResult<AgentCardKey?>(request.KeyId == "current" ? trusted : null));
 
         Assert.True(result.IsVerified);
         Assert.Equal("current", result.KeyId);
@@ -327,7 +327,7 @@ public class AgentCardSigningTests
             new List<AgentCardSignature> { new() { Protected = header, Signature = AgentCardSigning.Base64UrlEncode(signature) } },
             A2AJsonUtilities.DefaultOptions);
         var json = JsonSerializer.SerializeToElement(served, A2AJsonUtilities.DefaultOptions);
-        AgentCardKeyResolver resolver = (_, _) => ValueTask.FromResult<AsymmetricAlgorithm?>(key);
+        AgentCardKeyResolver resolver = (_, _) => ValueTask.FromResult<AgentCardKey?>(key);
 
         Assert.True((await AgentCardSigning.VerifyAsync(json, resolver)).IsVerified);
 
@@ -340,16 +340,50 @@ public class AgentCardSigningTests
     public void ImportPublicJsonWebKey_ReadsEcAndRsaKeys()
     {
         using var ec = AgentCardSigning.ImportPublicJsonWebKey(TestKey.GetProperty("jwk"));
-        Assert.Equal(256, Assert.IsAssignableFrom<ECDsa>(ec).KeySize);
+        Assert.Equal(256, Assert.IsAssignableFrom<ECDsa>(ec.AsymmetricAlgorithm).KeySize);
 
         using var rsa = RSA.Create(2048);
         var parameters = rsa.ExportParameters(false);
         using var jwk = JsonDocument.Parse(
             $"{{\"kty\":\"RSA\",\"n\":\"{AgentCardSigning.Base64UrlEncode(parameters.Modulus!)}\",\"e\":\"{AgentCardSigning.Base64UrlEncode(parameters.Exponent!)}\"}}");
         using var imported = AgentCardSigning.ImportPublicJsonWebKey(jwk.RootElement);
-        Assert.Equal(parameters.Modulus, Assert.IsAssignableFrom<RSA>(imported).ExportParameters(false).Modulus);
+        Assert.Equal(parameters.Modulus, Assert.IsAssignableFrom<RSA>(imported.AsymmetricAlgorithm).ExportParameters(false).Modulus);
 
         using var okp = JsonDocument.Parse("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"AA\"}");
         Assert.Throws<ArgumentException>(() => AgentCardSigning.ImportPublicJsonWebKey(okp.RootElement));
+    }
+
+    [Fact]
+    public async Task AgentCardKey_ConvertsImplicitlyFromEcdsaAndRsa()
+    {
+        using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var rsa = RSA.Create(2048);
+        AsymmetricAlgorithm? missing = null;
+        AgentCardKey? none = missing;
+        Assert.Null(none);
+
+        var card = ProbeCard();
+        AgentCardSigning.Sign(card, ecdsa, "ec");
+        AgentCardSigning.Sign(card, rsa, "rsa", new AgentCardSigningOptions { Algorithm = "PS256" });
+
+        // An async resolver can return the ECDsa or RSA instance itself, or null for an unknown kid.
+        AgentCardKeyResolver resolver = async (request, cancellationToken) =>
+        {
+            await Task.Yield();
+            return request.KeyId == "rsa" ? rsa : null;
+        };
+
+        var result = await AgentCardSigning.VerifyAsync(card, resolver);
+        Assert.True(result.IsVerified);
+        Assert.Equal("rsa", result.KeyId);
+    }
+
+    [Fact]
+    public void AgentCardKey_DisposeDisposesTheWrappedKey()
+    {
+        var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        new AgentCardKey(ecdsa).Dispose();
+        Assert.ThrowsAny<ObjectDisposedException>(() => ecdsa.ExportParameters(false));
+        Assert.Throws<ArgumentNullException>(() => new AgentCardKey(null!));
     }
 }

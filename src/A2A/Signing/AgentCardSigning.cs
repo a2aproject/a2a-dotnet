@@ -48,12 +48,12 @@ public static class AgentCardSigning
     /// Signs <paramref name="agentCard"/>, adds the signature to <see cref="AgentCard.Signatures"/> and returns it.
     /// </summary>
     /// <param name="agentCard">The card to sign. Existing signatures are not covered by the new one.</param>
-    /// <param name="signingKey">An ECDSA or RSA private key that matches the algorithm.</param>
+    /// <param name="signingKey">An ECDSA or RSA private key that matches the algorithm. <see cref="ECDsa"/> and <see cref="RSA"/> instances convert implicitly.</param>
     /// <param name="keyId">The <c>kid</c> a verifier uses to select the public key.</param>
     /// <param name="options">The algorithm and optional header parameters. ES256 is used when omitted.</param>
     /// <returns>The signature that was added to the card.</returns>
     /// <exception cref="ArgumentException">The key does not match the algorithm, or the card cannot be canonicalized.</exception>
-    public static AgentCardSignature Sign(AgentCard agentCard, AsymmetricAlgorithm signingKey, string keyId, AgentCardSigningOptions? options = null)
+    public static AgentCardSignature Sign(AgentCard agentCard, AgentCardKey signingKey, string keyId, AgentCardSigningOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(agentCard);
         ArgumentNullException.ThrowIfNull(signingKey);
@@ -177,9 +177,9 @@ public static class AgentCardSigning
     /// Imports the public part of a JSON Web Key (RFC 7517) with <c>kty</c> <c>EC</c> (P-256, P-384, P-521) or <c>RSA</c>.
     /// </summary>
     /// <param name="jsonWebKey">The JWK object. Private members such as <c>d</c> are ignored.</param>
-    /// <returns>An <see cref="ECDsa"/> or <see cref="RSA"/> instance holding only the public key.</returns>
+    /// <returns>The public key. The caller owns it: disposing the returned <see cref="AgentCardKey"/> disposes the imported key.</returns>
     /// <exception cref="ArgumentException">The key type or curve is not supported, or a member is missing.</exception>
-    public static AsymmetricAlgorithm ImportPublicJsonWebKey(JsonElement jsonWebKey)
+    public static AgentCardKey ImportPublicJsonWebKey(JsonElement jsonWebKey)
     {
         if (jsonWebKey.ValueKind != JsonValueKind.Object)
         {
@@ -208,7 +208,7 @@ public static class AgentCardSigning
 
                     key = ECDsa.Create();
                     ((ECDsa)key).ImportParameters(new ECParameters { Curve = curve, Q = new ECPoint { X = x, Y = y } });
-                    return key;
+                    return new AgentCardKey(key);
                 case "RSA":
                     var modulus = Base64UrlMember(jsonWebKey, "n");
                     var exponent = Base64UrlMember(jsonWebKey, "e");
@@ -219,7 +219,7 @@ public static class AgentCardSigning
 
                     key = RSA.Create();
                     ((RSA)key).ImportParameters(new RSAParameters { Modulus = modulus, Exponent = exponent });
-                    return key;
+                    return new AgentCardKey(key);
                 default:
                     throw new ArgumentException("The JWK key type is not supported.", nameof(jsonWebKey));
             }
@@ -441,9 +441,9 @@ public static class AgentCardSigning
     private static RSASignaturePadding Padding(string algorithm) =>
         algorithm.StartsWith("PS", StringComparison.Ordinal) ? RSASignaturePadding.Pss : RSASignaturePadding.Pkcs1;
 
-    private static bool KeyMatches(string algorithm, AsymmetricAlgorithm key, out string error)
+    private static bool KeyMatches(string algorithm, AgentCardKey key, out string error)
     {
-        switch (key)
+        switch (key.AsymmetricAlgorithm)
         {
             case ECDsa ecdsa when algorithm.StartsWith("ES", StringComparison.Ordinal):
                 var (expected, oid) = algorithm switch
@@ -460,7 +460,7 @@ public static class AgentCardSigning
                 error = rsa.KeySize >= MinimumRsaKeySize ? string.Empty : $"{algorithm} needs an RSA key of at least {MinimumRsaKeySize} bits.";
                 return error.Length == 0;
             default:
-                error = $"the key type {key.GetType().Name} does not match {algorithm}.";
+                error = $"the key type {key.TypeName} does not match {algorithm}.";
                 return false;
         }
     }
@@ -483,19 +483,19 @@ public static class AgentCardSigning
              curve.Oid.FriendlyName is { } name && (name == $"nistP{size}" || name == $"ECDSA_P{size}" || name == (size == 256 ? "secp256r1" : $"secp{size}r1")));
     }
 
-    private static byte[] SignData(string algorithm, AsymmetricAlgorithm key, byte[] data) => key switch
+    private static byte[] SignData(string algorithm, AgentCardKey key, byte[] data) => key.AsymmetricAlgorithm switch
     {
         // JWS uses the fixed-size R || S form (RFC 7518 Section 3.4), which is .NET's IEEE P1363 format.
         ECDsa ecdsa => ecdsa.SignData(data, Hash(algorithm), DSASignatureFormat.IeeeP1363FixedFieldConcatenation),
         RSA rsa => rsa.SignData(data, Hash(algorithm), Padding(algorithm)),
-        _ => throw new ArgumentException($"The key type {key.GetType().Name} is not supported."),
+        _ => throw new ArgumentException($"The key type {key.TypeName} is not supported."),
     };
 
-    private static bool VerifyData(string algorithm, AsymmetricAlgorithm key, byte[] data, byte[] signature)
+    private static bool VerifyData(string algorithm, AgentCardKey key, byte[] data, byte[] signature)
     {
         try
         {
-            return key switch
+            return key.AsymmetricAlgorithm switch
             {
                 ECDsa ecdsa => ecdsa.VerifyData(data, signature, Hash(algorithm), DSASignatureFormat.IeeeP1363FixedFieldConcatenation),
                 RSA rsa => rsa.VerifyData(data, signature, Hash(algorithm), Padding(algorithm)),
