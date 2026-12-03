@@ -384,6 +384,6 @@ public class AgentCardSigningTests
         var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         new AgentCardKey(ecdsa).Dispose();
         Assert.ThrowsAny<ObjectDisposedException>(() => ecdsa.ExportParameters(false));
-        Assert.Throws<ArgumentNullException>(() => new AgentCardKey(null!));
+        Assert.Throws<ArgumentNullException>(() => new AgentCardKey((AsymmetricAlgorithm)null!));
     }
 }

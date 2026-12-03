@@ -19,7 +19,9 @@ namespace A2A;
 /// </para>
 /// <para>
 /// Supported algorithms are ES256, ES384 and ES512 (ECDSA on P-256, P-384 and P-521) and RS256, RS384,
-/// RS512, PS256, PS384 and PS512 (RSA keys of at least 2048 bits).
+/// RS512, PS256, PS384 and PS512 (RSA keys of at least 2048 bits). On .NET 10 or later, where the platform
+/// supports ML-DSA (<c>MLDsa.IsSupported</c>), ML-DSA-44, ML-DSA-65 and ML-DSA-87 (RFC 9964: pure ML-DSA
+/// with an empty context) are supported too.
 /// </para>
 /// </remarks>
 public static class AgentCardSigning
@@ -29,8 +31,7 @@ public static class AgentCardSigning
     private static readonly SearchValues<char> s_base64UrlAlphabet =
         SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_");
 
-    private static readonly string[] s_supportedAlgorithms =
-        ["ES256", "ES384", "ES512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512"];
+    private static readonly string[] s_supportedAlgorithms = CreateSupportedAlgorithms();
 
     private static readonly ReadOnlyCollection<string> s_supportedAlgorithmsView = Array.AsReadOnly(s_supportedAlgorithms);
 
@@ -41,16 +42,16 @@ public static class AgentCardSigning
         MaxDepth = 4 * JsonCanonicalizer.MaxDepth,
     }.GetTypeInfo(typeof(AgentCard));
 
-    /// <summary>Gets the JWS algorithms this SDK can sign and verify.</summary>
+    /// <summary>Gets the JWS algorithms this SDK can sign and verify on the current platform.</summary>
     public static IReadOnlyList<string> SupportedAlgorithms => s_supportedAlgorithmsView;
 
     /// <summary>
     /// Signs <paramref name="agentCard"/>, adds the signature to <see cref="AgentCard.Signatures"/> and returns it.
     /// </summary>
     /// <param name="agentCard">The card to sign. Existing signatures are not covered by the new one.</param>
-    /// <param name="signingKey">An ECDSA or RSA private key that matches the algorithm. <see cref="ECDsa"/> and <see cref="RSA"/> instances convert implicitly.</param>
+    /// <param name="signingKey">An ECDSA, RSA or ML-DSA private key that matches the algorithm. <see cref="ECDsa"/> and <see cref="RSA"/> instances, and <c>MLDsa</c> instances on .NET 10 or later, convert implicitly.</param>
     /// <param name="keyId">The <c>kid</c> a verifier uses to select the public key.</param>
-    /// <param name="options">The algorithm and optional header parameters. ES256 is used when omitted.</param>
+    /// <param name="options">The algorithm and optional header parameters. When the algorithm is omitted, ES256 is used, or the key's parameter set for an ML-DSA key.</param>
     /// <returns>The signature that was added to the card.</returns>
     /// <exception cref="ArgumentException">The key does not match the algorithm, or the card cannot be canonicalized.</exception>
     public static AgentCardSignature Sign(AgentCard agentCard, AgentCardKey signingKey, string keyId, AgentCardSigningOptions? options = null)
@@ -63,7 +64,7 @@ public static class AgentCardSigning
             throw new ArgumentException("The key ID contains an unpaired surrogate.", nameof(keyId));
         }
 
-        var algorithm = options?.Algorithm ?? "ES256";
+        var algorithm = options?.Algorithm ?? DefaultAlgorithm(signingKey);
         if (!IsSupported(algorithm))
         {
             throw new ArgumentException($"Algorithm '{algorithm}' is not supported.", nameof(options));
@@ -174,11 +175,12 @@ public static class AgentCardSigning
     }
 
     /// <summary>
-    /// Imports the public part of a JSON Web Key (RFC 7517) with <c>kty</c> <c>EC</c> (P-256, P-384, P-521) or <c>RSA</c>.
+    /// Imports the public part of a JSON Web Key (RFC 7517) with <c>kty</c> <c>EC</c> (P-256, P-384, P-521) or <c>RSA</c>,
+    /// or on .NET 10 or later with <c>kty</c> <c>AKP</c> and <c>alg</c> <c>ML-DSA-44</c>, <c>ML-DSA-65</c> or <c>ML-DSA-87</c> (RFC 9964).
     /// </summary>
     /// <param name="jsonWebKey">The JWK object. Private members such as <c>d</c> are ignored.</param>
     /// <returns>The public key. The caller owns it: disposing the returned <see cref="AgentCardKey"/> disposes the imported key.</returns>
-    /// <exception cref="ArgumentException">The key type or curve is not supported, or a member is missing.</exception>
+    /// <exception cref="ArgumentException">The key type, curve or algorithm is not supported on this platform, or a member is missing.</exception>
     public static AgentCardKey ImportPublicJsonWebKey(JsonElement jsonWebKey)
     {
         if (jsonWebKey.ValueKind != JsonValueKind.Object)
@@ -220,6 +222,8 @@ public static class AgentCardSigning
                     key = RSA.Create();
                     ((RSA)key).ImportParameters(new RSAParameters { Modulus = modulus, Exponent = exponent });
                     return new AgentCardKey(key);
+                case "AKP":
+                    return ImportAkpPublicKey(jsonWebKey);
                 default:
                     throw new ArgumentException("The JWK key type is not supported.", nameof(jsonWebKey));
             }
@@ -431,6 +435,57 @@ public static class AgentCardSigning
 
     private static bool IsSupported(string algorithm) => Array.IndexOf(s_supportedAlgorithms, algorithm) >= 0;
 
+    private static string[] CreateSupportedAlgorithms()
+    {
+        string[] classical = ["ES256", "ES384", "ES512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512"];
+#if NET10_0_OR_GREATER
+        if (MLDsa.IsSupported)
+        {
+            return [.. classical, "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"];
+        }
+#endif
+        return classical;
+    }
+
+    private static string DefaultAlgorithm(AgentCardKey key)
+    {
+#if NET10_0_OR_GREATER
+        if (key.MLDsa is { } mldsa)
+        {
+            return mldsa.Algorithm.Name;
+        }
+#endif
+        return "ES256";
+    }
+
+    private static AgentCardKey ImportAkpPublicKey(JsonElement jsonWebKey)
+    {
+#if NET10_0_OR_GREATER
+        // RFC 9964 Section 4: an AKP key names its algorithm in "alg" and carries the encoded public key in "pub".
+        var parameterSet = Member(jsonWebKey, "alg") switch
+        {
+            "ML-DSA-44" => MLDsaAlgorithm.MLDsa44,
+            "ML-DSA-65" => MLDsaAlgorithm.MLDsa65,
+            "ML-DSA-87" => MLDsaAlgorithm.MLDsa87,
+            _ => throw new ArgumentException("The AKP JWK algorithm is not supported.", nameof(jsonWebKey)),
+        };
+        if (!MLDsa.IsSupported)
+        {
+            throw new ArgumentException("ML-DSA is not supported on this platform.", nameof(jsonWebKey));
+        }
+
+        var publicKey = Base64UrlMember(jsonWebKey, "pub");
+        if (publicKey.Length != parameterSet.PublicKeySizeInBytes)
+        {
+            throw new ArgumentException($"The AKP JWK public key has the wrong length for {parameterSet.Name}.", nameof(jsonWebKey));
+        }
+
+        return new AgentCardKey(MLDsa.ImportMLDsaPublicKey(parameterSet, publicKey));
+#else
+        throw new ArgumentException("AKP keys (ML-DSA) need .NET 10 or later.", nameof(jsonWebKey));
+#endif
+    }
+
     private static HashAlgorithmName Hash(string algorithm) => algorithm[2..] switch
     {
         "256" => HashAlgorithmName.SHA256,
@@ -443,6 +498,14 @@ public static class AgentCardSigning
 
     private static bool KeyMatches(string algorithm, AgentCardKey key, out string error)
     {
+#if NET10_0_OR_GREATER
+        if (key.MLDsa is { } mldsa)
+        {
+            error = algorithm == mldsa.Algorithm.Name ? string.Empty : $"{algorithm} does not match the {mldsa.Algorithm.Name} key.";
+            return error.Length == 0;
+        }
+#endif
+
         switch (key.AsymmetricAlgorithm)
         {
             case ECDsa ecdsa when algorithm.StartsWith("ES", StringComparison.Ordinal):
@@ -483,7 +546,20 @@ public static class AgentCardSigning
              curve.Oid.FriendlyName is { } name && (name == $"nistP{size}" || name == $"ECDSA_P{size}" || name == (size == 256 ? "secp256r1" : $"secp{size}r1")));
     }
 
-    private static byte[] SignData(string algorithm, AgentCardKey key, byte[] data) => key.AsymmetricAlgorithm switch
+    private static byte[] SignData(string algorithm, AgentCardKey key, byte[] data)
+    {
+#if NET10_0_OR_GREATER
+        if (key.MLDsa is { } mldsa)
+        {
+            // RFC 9964 Section 3: pure ML-DSA over the JWS Signing Input, with an empty context string.
+            return mldsa.SignData(data);
+        }
+#endif
+
+        return SignClassical(algorithm, key, data);
+    }
+
+    private static byte[] SignClassical(string algorithm, AgentCardKey key, byte[] data) => key.AsymmetricAlgorithm switch
     {
         // JWS uses the fixed-size R || S form (RFC 7518 Section 3.4), which is .NET's IEEE P1363 format.
         ECDsa ecdsa => ecdsa.SignData(data, Hash(algorithm), DSASignatureFormat.IeeeP1363FixedFieldConcatenation),
@@ -495,6 +571,13 @@ public static class AgentCardSigning
     {
         try
         {
+#if NET10_0_OR_GREATER
+            if (key.MLDsa is { } mldsa)
+            {
+                return signature.Length == mldsa.Algorithm.SignatureSizeInBytes && mldsa.VerifyData(data, signature);
+            }
+#endif
+
             return key.AsymmetricAlgorithm switch
             {
                 ECDsa ecdsa => ecdsa.VerifyData(data, signature, Hash(algorithm), DSASignatureFormat.IeeeP1363FixedFieldConcatenation),

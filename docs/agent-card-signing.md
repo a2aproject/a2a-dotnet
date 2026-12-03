@@ -14,7 +14,7 @@ A signature covers the card's canonical form: the card without its `signatures` 
 - Members the card does not define are always signed, whatever their value, so nothing can be added to a signed card without breaking its signature.
 - Two members of one object whose names differ only by case are rejected, because the SDK reads Agent Card JSON case-insensitively. Map keys, such as security scheme names, are exempt.
 
-The signature is a detached JWS: `protected` holds the base64url protected header and `signature` the signature value. The SDK signs and verifies ES256, ES384, ES512, RS256, RS384, RS512, PS256, PS384 and PS512. RSA keys must have at least 2048 bits.
+The signature is a detached JWS: `protected` holds the base64url protected header and `signature` the signature value. The SDK signs and verifies ES256, ES384, ES512, RS256, RS384, RS512, PS256, PS384 and PS512. RSA keys must have at least 2048 bits. On .NET 10 or later it also signs and verifies ML-DSA-44, ML-DSA-65 and ML-DSA-87 where the platform supports ML-DSA; see [Post-quantum signatures](#post-quantum-signatures-ml-dsa).
 
 The canonical bytes match the ones a2a-python, @a2a-js/sdk and a2a-go produce for the shared interop vectors in `tests/A2A.UnitTests/Signing/Vectors`.
 
@@ -76,3 +76,28 @@ The `kid` and `jku` in a signature come from the card, so whoever served the car
 - Restrict `AllowedAlgorithms` to the algorithms your providers use.
 
 When a JWK Set is consumed by other SDKs, include each key's `alg`. Some JOSE libraries assume RS256 for an RSA key that has no `alg`, and then reject PS256 signatures made with it.
+
+## Post-quantum signatures (ML-DSA)
+
+On .NET 10 or later the SDK supports the ML-DSA algorithms that [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964) registers for JOSE: `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87`, as pure ML-DSA with an empty context. They are available where `MLDsa.IsSupported` is `true`: Windows with ML-DSA support in CNG, and Linux with OpenSSL 3.5 or later. `AgentCardSigning.SupportedAlgorithms` lists them only on those platforms.
+
+An Agent Card can carry an ML-DSA signature next to a classical one, so that clients without ML-DSA keep verifying the classical signature:
+
+```csharp
+using var classicalKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+using var postQuantumKey = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+
+AgentCardSigning.Sign(card, classicalKey, keyId: "agent-key-2026");
+AgentCardSigning.Sign(card, postQuantumKey, keyId: "agent-pq-key-2026"); // alg ML-DSA-44, from the key
+```
+
+Publish the ML-DSA public key as an `AKP` JSON Web Key (RFC 9964 Section 4) with its `alg`; `AgentCardSigning.ImportPublicJsonWebKey` reads it.
+
+Verification succeeds when any one signature verifies, and removing a signature from `signatures` does not invalidate the others. A client that wants post-quantum protection must therefore require it with `AllowedAlgorithms`:
+
+```csharp
+var result = await AgentCardSigning.VerifyAsync(card, resolver, new AgentCardVerificationOptions
+{
+    AllowedAlgorithms = ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"],
+});
+```

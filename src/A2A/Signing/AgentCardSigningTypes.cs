@@ -6,7 +6,7 @@ namespace A2A;
 /// <summary>Options for <see cref="AgentCardSigning.Sign"/>.</summary>
 public sealed class AgentCardSigningOptions
 {
-    /// <summary>Gets or sets the JWS algorithm. Defaults to ES256.</summary>
+    /// <summary>Gets or sets the JWS algorithm. Defaults to ES256, or to the key's parameter set for an ML-DSA key.</summary>
     public string? Algorithm { get; set; }
 
     /// <summary>Gets or sets the JWK Set URL written as <c>jku</c> in the protected header.</summary>
@@ -34,8 +34,8 @@ public sealed class AgentCardVerificationOptions
 /// should map them to keys it already trusts for the agent's provider, and should only fetch a <c>jku</c> it
 /// has decided to trust. Expired or revoked keys must not be returned (A2A specification Section 8.4.3).
 /// The SDK does not dispose the returned key: the resolver keeps ownership, so return cached instances
-/// rather than creating one per call. <see cref="ECDsa"/> and <see cref="RSA"/> instances convert implicitly
-/// to <see cref="AgentCardKey"/>.
+/// rather than creating one per call. <see cref="ECDsa"/> and <see cref="RSA"/> instances, and <c>MLDsa</c>
+/// instances on .NET 10 or later, convert implicitly to <see cref="AgentCardKey"/>.
 /// </remarks>
 /// <param name="request">The signature and the key parameters from its protected header.</param>
 /// <param name="cancellationToken">A token to cancel the lookup.</param>

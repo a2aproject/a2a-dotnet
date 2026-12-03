@@ -316,6 +316,20 @@ static async Task VerifyAgentCardSigningAsync()
     {
         throw new InvalidOperationException("Native Agent Card signing or verification failed.");
     }
+
+#if NET10_0_OR_GREATER
+    if (System.Security.Cryptography.MLDsa.IsSupported)
+    {
+        using var pq = System.Security.Cryptography.MLDsa.GenerateKey(System.Security.Cryptography.MLDsaAlgorithm.MLDsa44);
+        card.Signatures = null;
+        AgentCardSigning.Sign(card, pq, "aot-pq-key");
+        var pqResult = await AgentCardSigning.VerifyAsync(card, (_, _) => ValueTask.FromResult<AgentCardKey?>(pq)).ConfigureAwait(false);
+        if (!pqResult.IsVerified || pqResult.Algorithm != "ML-DSA-44")
+        {
+            throw new InvalidOperationException("Native ML-DSA Agent Card signing or verification failed.");
+        }
+    }
+#endif
 }
 
 static async Task VerifyHttpTenantSerializationAsync()
