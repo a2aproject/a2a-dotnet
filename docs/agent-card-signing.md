@@ -64,7 +64,7 @@ var result = await AgentCardSigning.VerifyAsync(document.RootElement, resolver);
 
 Keys are passed as `AgentCardKey`. `ECDsa` and `RSA` instances convert to it implicitly, so `Sign` and the resolver accept them directly, and a resolver can return `null` for a key it does not trust. `AgentCardSigning.ImportPublicJsonWebKey` turns an `EC` or `RSA` JSON Web Key into an `AgentCardKey`; disposing that key disposes the imported `ECDsa` or `RSA` instance. The SDK does not dispose keys a resolver returns, so keep them in a cache you own rather than creating one per call.
 
-When a card object or its signatures are malformed, verification does not throw: it returns a result with `IsVerified` set to `false` and the reasons in `Errors`. Errors quote header values with control characters removed, but they still contain text from the card, so treat them as untrusted when you log them.
+When a card object or its signatures are malformed, verification does not throw: it returns a result with `IsVerified` set to `false` and the reasons in `Errors`. Each signature entry is read on its own, so a malformed entry is reported at its index and the entries after it are still checked. An unprotected `header` must not repeat a protected header parameter or set `crit` or `b64` (RFC 7515 Section 7.2.1, RFC 7797 Section 3); such a signature fails, and `Sign` rejects such a `Header` option. Errors quote header values with control characters removed, but they still contain text from the card, so treat them as untrusted when you log them.
 
 ## Choosing keys
 

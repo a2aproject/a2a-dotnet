@@ -75,6 +75,12 @@ public static class AgentCardSigning
             throw new ArgumentException(keyError, nameof(signingKey));
         }
 
+        HashSet<string> protectedNames = options?.JwksUrl is null ? ["alg", "typ", "kid"] : ["alg", "typ", "kid", "jku"];
+        if (UnprotectedHeaderError(options?.Header?.Keys, protectedNames) is { } headerError)
+        {
+            throw new ArgumentException($"The header cannot be used: {headerError}", nameof(options));
+        }
+
         byte[] payload;
         try
         {
@@ -122,7 +128,7 @@ public static class AgentCardSigning
         ArgumentNullException.ThrowIfNull(keyResolver);
 
         return VerifyCoreAsync(
-            [.. agentCard.Signatures ?? []],
+            [.. (agentCard.Signatures ?? []).Select(signature => new SignatureEntry(signature, null))],
             () => GetCanonicalPayload(agentCard),
             keyResolver,
             options,
@@ -154,16 +160,26 @@ public static class AgentCardSigning
             throw new ArgumentException("The Agent Card JSON must be an object.", nameof(agentCardJson));
         }
 
-        List<AgentCardSignature?> signatures;
-        try
+        List<SignatureEntry> signatures = [];
+        if (agentCardJson.TryGetProperty("signatures", out var value) && value.ValueKind != JsonValueKind.Null)
         {
-            signatures = agentCardJson.TryGetProperty("signatures", out var value) && value.ValueKind != JsonValueKind.Null
-                ? [.. value.Deserialize(A2AJsonUtilities.JsonContext.Default.ListAgentCardSignature) ?? []]
-                : [];
-        }
-        catch (Exception e) when (e is JsonException or InvalidOperationException)
-        {
-            return ValueTask.FromResult(AgentCardSignatureVerificationResult.Failed(["The signatures member is malformed."]));
+            if (value.ValueKind != JsonValueKind.Array)
+            {
+                return ValueTask.FromResult(AgentCardSignatureVerificationResult.Failed(["The signatures member is not an array."]));
+            }
+
+            // Each entry is read on its own, so a malformed entry cannot hide a valid signature after it.
+            foreach (var entry in value.EnumerateArray())
+            {
+                try
+                {
+                    signatures.Add(new(entry.Deserialize(A2AJsonUtilities.JsonContext.Default.AgentCardSignature), null));
+                }
+                catch (Exception e) when (e is JsonException or InvalidOperationException)
+                {
+                    signatures.Add(new(null, "the signature entry is malformed."));
+                }
+            }
         }
 
         return VerifyCoreAsync(
@@ -228,8 +244,9 @@ public static class AgentCardSigning
                     throw new ArgumentException("The JWK key type is not supported.", nameof(jsonWebKey));
             }
         }
-        catch (Exception e) when (e is CryptographicException or IndexOutOfRangeException)
+        catch (Exception e) when (e is CryptographicException or IndexOutOfRangeException or PlatformNotSupportedException { InnerException: CryptographicException })
         {
+            // Windows CNG reports some invalid EC points as PlatformNotSupportedException over a CryptographicException.
             key?.Dispose();
             throw new ArgumentException("The JWK is not a valid public key.", nameof(jsonWebKey), e);
         }
@@ -258,8 +275,13 @@ public static class AgentCardSigning
         return JsonCanonicalizer.Canonicalize(json, CanonicalSchema.AgentCard);
     }
 
+    /// <summary>A signature entry, or why the entry could not be read.</summary>
+    /// <param name="Signature">The signature, or <see langword="null"/> when the entry is null or could not be read.</param>
+    /// <param name="Error">Why the entry could not be read, if it could not.</param>
+    private readonly record struct SignatureEntry(AgentCardSignature? Signature, string? Error);
+
     private static async ValueTask<AgentCardSignatureVerificationResult> VerifyCoreAsync(
-        List<AgentCardSignature?> signatures,
+        List<SignatureEntry> signatures,
         Func<byte[]> canonicalPayload,
         AgentCardKeyResolver keyResolver,
         AgentCardVerificationOptions? options,
@@ -284,8 +306,8 @@ public static class AgentCardSigning
         var errors = new List<string>();
         for (var i = 0; i < signatures.Count; i++)
         {
-            var signature = signatures[i];
-            var error = signature is null
+            var (signature, error) = signatures[i];
+            error ??= signature is null
                 ? "the signature entry is null."
                 : await VerifyOneAsync(signature, encodedPayload, allowed, keyResolver, cancellationToken).ConfigureAwait(false);
             if (error is null)
@@ -322,6 +344,11 @@ public static class AgentCardSigning
             return header.Error;
         }
 
+        if (UnprotectedHeaderError(signature.Header?.Keys, header.Names) is { } headerError)
+        {
+            return headerError;
+        }
+
         if (!IsSupported(header.Algorithm) || !allowedAlgorithms.Contains(header.Algorithm, StringComparer.Ordinal))
         {
             return $"algorithm {Describe(header.Algorithm)} is not accepted.";
@@ -349,7 +376,7 @@ public static class AgentCardSigning
         return VerifyData(header.Algorithm, key, signingInput, signatureBytes) ? null : "the signature does not verify.";
     }
 
-    private readonly record struct ProtectedHeaderValues(string Algorithm, string? KeyId, string? JwksUrl, string? Error);
+    private readonly record struct ProtectedHeaderValues(string Algorithm, string? KeyId, string? JwksUrl, string? Error, HashSet<string> Names);
 
     private static ProtectedHeaderValues? ReadProtectedHeader(string encoded)
     {
@@ -386,12 +413,44 @@ public static class AgentCardSigning
                 error = "the protected header sets b64 (RFC 7797), which is not supported.";
             }
 
-            return new ProtectedHeaderValues(algorithm, keyId, jwksUrl, error);
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var property in root.EnumerateObject())
+            {
+                names.Add(property.Name);
+            }
+
+            return new ProtectedHeaderValues(algorithm, keyId, jwksUrl, error, names);
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException)
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Checks unprotected header parameter names against the protected header. RFC 7515 Section 7.2.1 requires
+    /// the two sets to be disjoint, Section 4.1.11 requires <c>crit</c> to be protected, and RFC 7797 Section 3
+    /// requires the same of <c>b64</c>.
+    /// </summary>
+    /// <param name="unprotected">The unprotected header parameter names, if any.</param>
+    /// <param name="protectedNames">The protected header parameter names.</param>
+    /// <returns>Why the headers are not acceptable, or <see langword="null"/> when they are.</returns>
+    private static string? UnprotectedHeaderError(IEnumerable<string>? unprotected, HashSet<string> protectedNames)
+    {
+        foreach (var name in unprotected ?? [])
+        {
+            if (name is "crit" or "b64")
+            {
+                return $"the unprotected header sets {name}, which must be integrity protected.";
+            }
+
+            if (protectedNames.Contains(name))
+            {
+                return $"the header parameter {Describe(name)} is in both the protected and the unprotected header.";
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Quotes an attacker-chosen header value for an error message, without control characters.</summary>
@@ -591,10 +650,23 @@ public static class AgentCardSigning
         }
     }
 
-    private static string Member(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
-            ? value.GetString()!
-            : throw new ArgumentException($"The JWK has no '{name}' member.", nameof(element));
+    private static string Member(JsonElement element, string name)
+    {
+        if (!element.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String)
+        {
+            throw new ArgumentException($"The JWK has no '{name}' member.", nameof(element));
+        }
+
+        try
+        {
+            return value.GetString()!;
+        }
+        catch (InvalidOperationException e)
+        {
+            // GetString throws for a string that is not valid UTF-16, such as an unpaired surrogate escape.
+            throw new ArgumentException($"The JWK '{name}' member is not a valid string.", nameof(element), e);
+        }
+    }
 
     private static byte[] Base64UrlMember(JsonElement element, string name) =>
         TryBase64UrlDecode(Member(element, name), out var bytes)

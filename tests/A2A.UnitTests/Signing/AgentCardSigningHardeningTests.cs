@@ -120,6 +120,23 @@ public sealed class AgentCardSigningHardeningTests : IDisposable
         Assert.False(result.IsVerified);
     }
 
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"protected\":42}")]
+    [InlineData("{\"protected\":\"eyJhbGciOiJFUzI1NiJ9\",\"signature\":\"AA\",\"header\":5}")]
+    [InlineData("\"not an object\"")]
+    public async Task AMalformedEntry_DoesNotHideAValidSignatureAfterIt(string entry)
+    {
+        var served = SignedJson(SecuredCard());
+        served["signatures"]!.AsArray().Insert(0, JsonNode.Parse(entry));
+        using var document = Parse(served);
+
+        var result = await AgentCardSigning.VerifyAsync(document.RootElement, Resolver);
+
+        Assert.True(result.IsVerified, string.Join("; ", result.Errors));
+        Assert.StartsWith("Signature 0: ", Assert.Single(result.Errors), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task ANullEntry_DoesNotHideAValidSignatureAfterIt()
     {
@@ -234,6 +251,9 @@ public sealed class AgentCardSigningHardeningTests : IDisposable
     [InlineData("{\"kty\":\"RSA\",\"n\":\"\",\"e\":\"AQAB\"}")]
     [InlineData("{\"kty\":\"RSA\",\"e\":\"AQAB\"}")]
     [InlineData("{\"kty\":\"oct\",\"k\":\"AQ\"}")]
+    [InlineData("{\"kty\":\"\\ud800\"}")]
+    [InlineData("{\"kty\":\"EC\",\"crv\":\"\\ud800\",\"x\":\"AQ\",\"y\":\"AQ\"}")]
+    [InlineData("{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"\\ud800\",\"y\":\"AQ\"}")]
     public void ImportPublicJsonWebKey_ThrowsArgumentExceptionForBadKeys(string jwk)
     {
         using var document = JsonDocument.Parse(jwk);
@@ -253,5 +273,71 @@ public sealed class AgentCardSigningHardeningTests : IDisposable
         var error = Assert.Single(result.Errors);
         Assert.DoesNotContain('\n', error);
         Assert.DoesNotContain('\r', error);
+    }
+
+    [Theory]
+    [InlineData("alg", "\"RS256\"")]
+    [InlineData("kid", "\"other\"")]
+    [InlineData("typ", "\"JWT\"")]
+    [InlineData("crit", "[\"future\"]")]
+    [InlineData("b64", "false")]
+    public async Task UnprotectedHeaders_ThatCollideOrMustBeProtected_DoNotVerify(string name, string json)
+    {
+        var card = SecuredCard();
+        var signature = AgentCardSigning.Sign(card, _key, "k");
+        using var value = JsonDocument.Parse(json);
+        signature.Header = new() { [name] = value.RootElement.Clone() };
+        var resolved = false;
+
+        var result = await AgentCardSigning.VerifyAsync(card, (_, _) =>
+        {
+            resolved = true;
+            return ValueTask.FromResult<AgentCardKey?>(_key);
+        });
+
+        Assert.False(result.IsVerified);
+        Assert.False(resolved);
+        Assert.Contains(name, Assert.Single(result.Errors), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UnprotectedHeaders_FromTheServedJson_AreChecked()
+    {
+        var served = SignedJson(SecuredCard());
+        served["signatures"]![0]!["header"] = new JsonObject { ["alg"] = "RS256" };
+        using var document = Parse(served);
+
+        Assert.False((await AgentCardSigning.VerifyAsync(document.RootElement, Resolver)).IsVerified);
+    }
+
+    [Fact]
+    public async Task AnUnprotectedHeaderWithOtherNames_StillVerifies()
+    {
+        using var value = JsonDocument.Parse("\"https://example.com/keys\"");
+        var card = SecuredCard();
+        AgentCardSigning.Sign(card, _key, "k", new AgentCardSigningOptions { Header = new Dictionary<string, JsonElement> { ["jku"] = value.RootElement.Clone() } });
+
+        Assert.True((await AgentCardSigning.VerifyAsync(card, Resolver)).IsVerified);
+    }
+
+    [Theory]
+    [InlineData("alg", "\"RS256\"", false)]
+    [InlineData("kid", "\"other\"", false)]
+    [InlineData("typ", "\"JWT\"", false)]
+    [InlineData("crit", "[\"future\"]", false)]
+    [InlineData("b64", "false", false)]
+    [InlineData("jku", "\"https://example.com/other\"", true)]
+    public void Sign_RejectsUnprotectedHeaders_ThatCollideOrMustBeProtected(string name, string json, bool withJwksUrl)
+    {
+        using var value = JsonDocument.Parse(json);
+        var options = new AgentCardSigningOptions
+        {
+            JwksUrl = withJwksUrl ? new Uri("https://example.com/keys") : null,
+            Header = new Dictionary<string, JsonElement> { [name] = value.RootElement.Clone() },
+        };
+        var card = SecuredCard();
+
+        Assert.Throws<ArgumentException>(() => AgentCardSigning.Sign(card, _key, "k", options));
+        Assert.Null(card.Signatures);
     }
 }
