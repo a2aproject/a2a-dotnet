@@ -6,8 +6,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace A2A.AspNetCore;
@@ -155,12 +153,7 @@ public static class A2ARouteBuilderExtensions
             var json = JsonSerializer.Serialize(
                 agentCard,
                 A2AJsonUtilities.DefaultOptions.GetTypeInfo(typeof(AgentCard)));
-            var jsonBytes = Encoding.UTF8.GetBytes(json);
-
-            response.Headers.CacheControl = cacheControl;
-            response.Headers.ETag = $"\"{Convert.ToHexString(SHA256.HashData(jsonBytes))}\"";
-            response.Headers.LastModified = lastModified;
-            return Results.Bytes(jsonBytes, "application/json");
+            return AgentCardHttpResult.Create(response, json, lastModified, cacheControl);
         });
 
         return routeGroup;
@@ -242,7 +235,7 @@ public static class A2ARouteBuilderExtensions
             => A2AHttpProcessor.GetTaskRestAsync(requestHandler, logger, id, historyLength, ct, RequestContextFor(context)));
 
         routeGroup.MapPost("/tasks/{id}:cancel", (HttpContext context, string id, CancellationToken ct)
-            => A2AHttpProcessor.CancelTaskRestAsync(requestHandler, logger, id, ct, RequestContextFor(context)));
+            => A2AHttpProcessor.CancelTaskRestAsync(requestHandler, logger, id, context.Request, ct, RequestContextFor(context)));
 
         routeGroup.MapPost("/tasks/{id}:subscribe", (HttpContext context, string id, CancellationToken ct)
             => A2AHttpProcessor.SubscribeToTaskRest(requestHandler, logger, id, ct, RequestContextFor(context)));
