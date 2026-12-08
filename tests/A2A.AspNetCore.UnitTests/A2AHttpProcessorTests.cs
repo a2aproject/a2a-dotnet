@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -500,5 +501,29 @@ public class A2AHttpProcessorTests
             CancellationToken.None);
 
         Assert.IsType<A2AResponseResult>(result);
+    }
+
+    [Fact]
+    public async Task DeletePushNotificationConfigRest_ReturnsEmptyJsonObject()
+    {
+        var requestHandler = new Mock<IA2ARequestHandler>(MockBehavior.Strict);
+        requestHandler.Setup(handler => handler.DeleteTaskPushNotificationConfigAsync(
+                It.Is<DeleteTaskPushNotificationConfigRequest>(request => request.TaskId == "t-1" && request.Id == "cfg-1"),
+                It.IsAny<A2ARequestContext?>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var result = await A2AHttpProcessor.DeletePushNotificationConfigRestAsync(
+            requestHandler.Object, NullLogger.Instance, "t-1", "cfg-1", CancellationToken.None);
+        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        var httpContext = new DefaultHttpContext { RequestServices = services };
+        httpContext.Response.Body = new MemoryStream();
+        await result.ExecuteAsync(httpContext);
+
+        httpContext.Response.Body.Position = 0;
+        var body = await new StreamReader(httpContext.Response.Body).ReadToEndAsync();
+        Assert.Equal(StatusCodes.Status200OK, httpContext.Response.StatusCode);
+        Assert.Equal("application/a2a+json", httpContext.Response.ContentType);
+        Assert.Equal("{}", body);
+        requestHandler.VerifyAll();
     }
 }
