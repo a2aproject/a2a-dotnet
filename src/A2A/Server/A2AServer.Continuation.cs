@@ -66,6 +66,12 @@ public partial class A2AServer
         {
             return context;
         }
+        if (context.TaskAuthorization is { } authorization)
+        {
+            await authorization.AuthorizeAsync(context.TaskId,
+                cancelHandler ? A2ATaskOperation.Cancel : A2ATaskOperation.Continue,
+                cancellationToken).ConfigureAwait(false);
+        }
         var task = await _taskStore.GetTaskAsync(context.TaskId, cancellationToken).ConfigureAwait(false)
             ?? throw new A2AException($"Task '{context.TaskId}' not found.", A2AErrorCode.TaskNotFound);
         if (cancelHandler && task.Status.State.IsTerminal())
@@ -83,6 +89,7 @@ public partial class A2AServer
             Configuration = context.Configuration,
             Metadata = context.Metadata,
             ExtensionActivation = context.ExtensionActivation,
+            TaskAuthorization = context.TaskAuthorization,
             PushNotifications = context.PushNotifications,
         };
         GuardTerminalState(refreshed);

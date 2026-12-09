@@ -177,7 +177,11 @@ The SDK treats `FilePart` payloads (both `bytes` and `uri` variants) as opaque d
 
 ### 7. Tenant Isolation
 
-The SDK does not enforce any tenant boundaries. Task IDs, push notification configs, and artifacts are not inherently scoped to a caller identity. The SDK's clients serialize `Tenant` fields for interoperability with A2A servers that use them. The a2a-dotnet JSON-RPC and HTTP+JSON server bindings select handlers through host routing and clear incoming `Tenant` values before dispatch. Custom operation models are not modified.
+By default, the SDK does not enforce tenant boundaries. Task IDs, push notification configs, and artifacts are not inherently scoped to a caller identity. The SDK's clients serialize `Tenant` fields for interoperability with A2A servers that use them. The a2a-dotnet JSON-RPC and HTTP+JSON server bindings select handlers through host routing and clear incoming `Tenant` values before dispatch. Custom operation models are not modified.
+
+`A2AServerOptions.TaskAuthorizationFactory` optionally supplies an `ITaskAuthorization` policy for each inbound server operation. Capture trusted caller data in the factory; do not retain a live HTTP context. The server calls `OnTaskCreatedAsync` for server-generated task IDs before execution, and `AuthorizeAsync` before existing-task reads, continuation, cancellation, subscription, and push configuration operations. The captured policy is retained in `RequestContext.TaskAuthorization` during queued and detached execution. A configured factory returning null fails closed; leaving the factory unset preserves existing behavior.
+
+The policy's `ListTasksAsync` replaces unscoped listing. Implementations must scope tasks **before** computing pagination and counts, and bind continuation tokens to the caller and query. The policy owns persistence, identity semantics, and denial behavior; the SDK does not infer owners or trust request `Tenant` values. Custom extension operations must apply the same policy explicitly. `ContinueTaskAsync` remains a trusted server-side API whose external triggers must be authorized by the host.
 
 **Required application controls:**
 - Derive tenant context from the authenticated principal (claims, API key mapping, or mTLS identity) — never from client-supplied request fields.
