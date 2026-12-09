@@ -91,11 +91,29 @@ public sealed class ChannelEventNotifier
         string taskId, CancellationToken cancellationToken = default) =>
         AcquireLockAsync(_taskLocks, taskId, cancellationToken);
 
-    internal Task<IDisposable> AcquireTaskExecutionLockAsync(string taskId, CancellationToken cancellationToken) =>
-        AcquireLockAsync(_executionLocks, taskId, cancellationToken);
+    internal Task<IDisposable> AcquireTaskExecutionLockAsync(
+        string taskId, CancellationToken cancellationToken, bool isBlockingInbound = false,
+        bool prioritizeCancellation = false, Func<TaskCancellationRegistration>? beginCancellation = null) =>
+        AcquireLockAsync(_executionLocks, taskId, cancellationToken, isBlockingInbound, prioritizeCancellation, beginCancellation);
+
+    internal (bool IsBlockingInbound, Task Changed, Func<TaskCancellationRegistration>? BeginCancellation) GetTaskExecutionLockState(string taskId)
+    {
+        if (!_executionLocks.TryGetValue(taskId, out var state))
+        {
+            return (false, Task.CompletedTask, null);
+        }
+        lock (state)
+        {
+            return (state.IsBlockingInbound,
+                (state.OwnerChanged ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task,
+                state.BeginCancellation);
+        }
+    }
 
     private static async Task<IDisposable> AcquireLockAsync(
-        ConcurrentDictionary<string, TaskLockState> locks, string taskId, CancellationToken cancellationToken)
+        ConcurrentDictionary<string, TaskLockState> locks, string taskId, CancellationToken cancellationToken,
+        bool isBlockingInbound = false, bool prioritizeCancellation = false,
+        Func<TaskCancellationRegistration>? beginCancellation = null)
     {
         while (true)
         {
@@ -107,17 +125,69 @@ public sealed class ChannelEventNotifier
                     continue;
                 }
                 state.References++;
+                if (prioritizeCancellation)
+                {
+                    state.CancellationWaiters++;
+                }
             }
+            bool cancellationPending = prioritizeCancellation;
             try
             {
-                await state.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
-                return new TaskLockRelease(locks, taskId, state);
+                while (true)
+                {
+                    await state.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    TaskCompletionSource? cancellationAdmitted = null;
+                    lock (state)
+                    {
+                        if (!prioritizeCancellation && state.CancellationWaiters > 0)
+                        {
+                            // Queued production must not strand cancellation behind a fresh handler.
+                            cancellationAdmitted = state.CancellationAdmitted ??=
+                                new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                            state.Semaphore.Release();
+                        }
+                        else
+                        {
+                            if (cancellationPending)
+                            {
+                                ReleaseCancellationPriority(state);
+                                cancellationPending = false;
+                            }
+                            state.IsBlockingInbound = isBlockingInbound;
+                            state.BeginCancellation = beginCancellation;
+                            state.OwnerChanged?.TrySetResult();
+                            state.OwnerChanged = null;
+                        }
+                    }
+                    if (cancellationAdmitted is null)
+                    {
+                        return new TaskLockRelease(locks, taskId, state);
+                    }
+                    await cancellationAdmitted.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
             }
             catch
             {
+                if (cancellationPending)
+                {
+                    lock (state)
+                    {
+                        ReleaseCancellationPriority(state);
+                    }
+                }
                 ReleaseTaskLockReference(locks, taskId, state);
                 throw;
             }
+        }
+    }
+
+    private static void ReleaseCancellationPriority(TaskLockState state)
+    {
+        state.CancellationWaiters--;
+        if (state.CancellationWaiters == 0)
+        {
+            state.CancellationAdmitted?.TrySetResult();
+            state.CancellationAdmitted = null;
         }
     }
 
@@ -148,7 +218,14 @@ public sealed class ChannelEventNotifier
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
             {
-                state.Semaphore.Release();
+                lock (state)
+                {
+                    state.IsBlockingInbound = false;
+                    state.BeginCancellation = null;
+                    state.OwnerChanged?.TrySetResult();
+                    state.OwnerChanged = null;
+                    state.Semaphore.Release();
+                }
                 ReleaseTaskLockReference(locks, taskId, state);
             }
         }
@@ -159,6 +236,11 @@ public sealed class ChannelEventNotifier
         internal SemaphoreSlim Semaphore { get; } = new(1, 1);
         internal int References { get; set; }
         internal bool Retired { get; set; }
+        internal bool IsBlockingInbound { get; set; }
+        internal Func<TaskCancellationRegistration>? BeginCancellation { get; set; }
+        internal TaskCompletionSource? OwnerChanged { get; set; }
+        internal int CancellationWaiters { get; set; }
+        internal TaskCompletionSource? CancellationAdmitted { get; set; }
     }
 
     private sealed class SubscriberSet

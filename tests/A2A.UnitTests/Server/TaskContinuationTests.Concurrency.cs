@@ -3,6 +3,94 @@ namespace A2A.UnitTests.Server;
 public sealed partial class TaskContinuationTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QueuedBlockingSend_DoesNotStartCancelHandlerBeforeDetachedOrProactiveOwnerCleanup(bool proactive)
+    {
+        await SeedAsync();
+        await _registrations.SaveAsync(Config());
+        var ownerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cleanupEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cleanupFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        async Task HoldOwnerAsync(CancellationToken cancellationToken)
+        {
+            ownerStarted.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+            finally
+            {
+                cleanupEntered.TrySetResult();
+                await releaseCleanup.Task;
+                cleanupFinished.TrySetResult();
+            }
+        }
+
+        var handler = new Handler
+        {
+            Execute = async (context, queue, cancellationToken) =>
+            {
+                if (context.Message.MessageId == "detached")
+                {
+                    await queue.EnqueueTaskAsync((await _tasks.GetTaskAsync("task", cancellationToken))!, cancellationToken);
+                    await HoldOwnerAsync(cancellationToken);
+                }
+                else
+                {
+                    Assert.Fail("Queued sends must not execute ahead of pending cancellation.");
+                }
+            },
+            Cancel = async (context, queue, cancellationToken) =>
+            {
+                cancelCalled.TrySetResult();
+                Assert.True(cleanupFinished.Task.IsCompleted);
+                await new TaskUpdater(queue, context.TaskId, context.ContextId)
+                    .CancelAsync(cancellationToken: cancellationToken);
+            },
+        };
+        await using var server = Server(handler);
+        Task owner = proactive
+            ? server.ContinueTaskAsync("task", (_, cancellationToken) => HoldOwnerAsync(cancellationToken), timeout.Token)
+            : server.SendMessageAsync(new()
+            {
+                Message = UserMessage("detached"),
+                Configuration = new() { ReturnImmediately = true },
+            }, null, timeout.Token);
+        Task? sending = null;
+        Task<AgentTask>? canceling = null;
+        try
+        {
+            await ownerStarted.Task.WaitAsync(timeout.Token);
+            // Execution.Start admits the send to the gate queue before background execution.
+            sending = server.SendMessageAsync(new() { Message = UserMessage("blocking") }, null, timeout.Token);
+            canceling = server.CancelTaskAsync(new() { Id = "task" }, null, timeout.Token);
+            await cleanupEntered.Task.WaitAsync(timeout.Token);
+
+            await Assert.ThrowsAsync<TimeoutException>(() => cancelCalled.Task.WaitAsync(TimeSpan.FromMilliseconds(200)));
+            releaseCleanup.TrySetResult();
+
+            var canceled = await canceling.WaitAsync(TimeSpan.FromSeconds(5));
+            var rejected = await Assert.ThrowsAsync<A2AException>(() => sending.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(A2AErrorCode.UnsupportedOperation, rejected.ErrorCode);
+            Assert.Equal(TaskState.Canceled, canceled.Status.State);
+            Assert.True(cleanupFinished.Task.IsCompleted);
+            Assert.True(cancelCalled.Task.IsCompleted);
+        }
+        finally
+        {
+            releaseCleanup.TrySetResult();
+            await Task.WhenAll(owner, sending ?? Task.CompletedTask, (Task?)canceling ?? Task.CompletedTask)
+                .WaitAsync(TimeSpan.FromSeconds(5))
+                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+        }
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

@@ -240,13 +240,14 @@ than returning success.
 
 ### Execution coordination
 
-Inbound message execution, cancellation handlers, and proactive continuations
-sharing a `ChannelEventNotifier` serialize **whole executions per task**, including
-production, persistence, and push admission. They do not interleave task events.
-The server reloads existing tasks after acquiring this execution gate, so queued
-producers see the previous execution's committed state. Different task IDs remain
-concurrent. The execution gate is separate from the short-lived persistence lock
-and is never held in place of that lock while consuming the bounded event queue.
+Inbound message execution and proactive continuations sharing a
+`ChannelEventNotifier` serialize **whole executions per task**, including production,
+persistence, and push admission. Cancellation events also pass through this gate,
+so task event publication does not interleave. The server reloads existing tasks
+after acquiring this execution gate, so queued producers see the previous
+execution's committed state. Different task IDs remain concurrent. The execution
+gate is separate from the short-lived persistence lock and is never held in place
+of that lock while consuming the bounded event queue.
 
 Streaming disconnect and `ReturnImmediately` do not release the execution gate
 while their producer/publication work is still running. Slow producers or push
@@ -254,10 +255,35 @@ backpressure therefore delay later executions for the same task. Cancel requests
 signal tracked detached/proactive producers, then wait for their publication and
 cleanup before running the cancel handler. Explicit task cancellation can interrupt
 pending detached admission; graceful shutdown still drains inbound cleanup events
-unless its deadline expires. Synchronous inbound executions finish
-before a queued cancel handler runs. If the earlier execution reached a terminal
-state, the queued cancel is rejected as not cancelable. Producers must not await
-nested same-task executions, which would wait on their own gate.
+unless its deadline expires. When a blocking inbound execution owns the gate,
+the cancel handler runs before acquiring the execution gate so it can signal the
+running work to stop, for example through a handler-owned cancellation source.
+Its events wait for the earlier execution's publication and cleanup to finish.
+Queued producers do not allow cancellation to bypass the current
+detached/proactive owner's cleanup. Once that owner finishes, pending cancellation
+takes priority over queued production so a fresh handler cannot strand its
+buffered terminal event behind new work. Queued producers reload the resulting
+task state and reject execution if cancellation made it terminal. Execution-gate
+admission is registered synchronously before background processing is scheduled.
+Not-yet-started handlers wait while cancellation decisions are pending. A rejected
+cancellation leaves the execution token unchanged and lets startup continue.
+Once the cancel handler completes successfully, the SDK signals the owner's
+execution token, including when asynchronous initialization has yielded before
+installing a handler-owned cancellation source. Cleanup events retain the original
+request's cancellation lifetime, so this signal cannot interrupt their persistence.
+Cancellation handlers must not wait for that SDK token signal before returning:
+successful completion accepts cancellation and triggers the signal.
+
+Cancellation handlers use an unbounded event buffer so queue backpressure cannot
+prevent them from signaling cancellation. They should emit a finite cleanup
+sequence. If an early handler fails, its error is returned without waiting for
+the running execution to finish, and its pending gate acquisition is withdrawn.
+If the cancel request is aborted, its gate priority remains reserved until the
+early handler and its cleanup finish, preventing them from interrupting fresh work.
+The first persisted terminal state wins, including a terminal state emitted by
+the interrupted execution. Cancellation requested after a task is already terminal
+is rejected as not cancelable. Producers must not await nested same-task executions,
+which would wait on their own gate.
 
 Proactive execution participates in normal server execution tracking and shutdown.
 Cancellation closes blocked queue writers, cancels production/admission, and joins

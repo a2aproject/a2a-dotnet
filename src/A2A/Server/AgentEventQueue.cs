@@ -32,6 +32,11 @@ public sealed class AgentEventQueue : IAsyncEnumerable<StreamResponse>
         _channel = Channel.CreateBounded<StreamResponse>(options);
     }
 
+    internal AgentEventQueue(UnboundedChannelOptions options)
+    {
+        _channel = Channel.CreateUnbounded<StreamResponse>(options);
+    }
+
     /// <summary>Write a raw StreamResponse (low-level).</summary>
     /// <param name="response">The response event to write.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
