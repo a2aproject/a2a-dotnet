@@ -259,10 +259,12 @@ unless its deadline expires. When a synchronous inbound execution owns the gate,
 the cancel handler runs before acquiring the execution gate so it can signal the
 running work to stop, for example through a handler-owned cancellation source.
 Its events wait for the earlier execution's publication and cleanup to finish.
-Queued synchronous sends do not allow cancellation to bypass the current
-detached/proactive owner's cleanup. Ownership changes are observed while the
-cancel request waits, so it can interrupt a synchronous send once that send owns
-the gate.
+Queued producers do not allow cancellation to bypass the current
+detached/proactive owner's cleanup. Once that owner finishes, pending cancellation
+takes priority over queued production so a fresh handler cannot strand its
+buffered terminal event behind new work. Queued producers reload the resulting
+task state and reject execution if cancellation made it terminal. Execution-gate
+admission is registered synchronously before background processing is scheduled.
 
 Cancellation handlers use an unbounded event buffer so queue backpressure cannot
 prevent them from signaling cancellation. They should emit a finite cleanup

@@ -179,6 +179,90 @@ public sealed class Issue644
         using var lease = await notifier.AcquireTaskExecutionLockAsync("task", timeout.Token);
     }
 
+    [Fact]
+    public async Task QueuedSend_CannotDelayCancellationWhenOnlyTheCancelHandlerEmitsATerminalState()
+    {
+        var store = new InMemoryTaskStore();
+        await store.SaveTaskAsync("task", new AgentTask
+        {
+            Id = "task",
+            ContextId = "context",
+            Status = new TaskStatus { State = TaskState.Working },
+        });
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationTokenSource? activeStop = null;
+        int executionCount = 0;
+        var handler = new Handler
+        {
+            Execute = async (context, events, cancellationToken) =>
+            {
+                using var stop = new CancellationTokenSource();
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, cancellationToken);
+                activeStop = stop;
+                Interlocked.Increment(ref executionCount);
+                started.TrySetResult();
+                try
+                {
+                    await release.Task.WaitAsync(linked.Token);
+                }
+                catch (OperationCanceledException) when (linked.IsCancellationRequested)
+                {
+                    // This execution leaves the terminal transition to the cancel handler.
+                }
+                await events.EnqueueStatusUpdateAsync(new TaskStatusUpdateEvent
+                {
+                    TaskId = context.TaskId,
+                    ContextId = context.ContextId,
+                    Status = new TaskStatus { State = TaskState.InputRequired },
+                }, CancellationToken.None);
+            },
+            Cancel = async (context, events, cancellationToken) =>
+            {
+                await activeStop!.CancelAsync();
+                await new TaskUpdater(events, context.TaskId, context.ContextId)
+                    .CancelAsync(cancellationToken: cancellationToken);
+            },
+        };
+        await using var server = new A2AServer(handler, store, new ChannelEventNotifier(),
+            NullLogger<A2AServer>.Instance);
+        SendMessageRequest Request(string id) => new()
+        {
+            Message = new Message
+            {
+                MessageId = id,
+                TaskId = "task",
+                Role = Role.User,
+                Parts = [Part.FromText("continue")],
+            },
+        };
+        var first = server.SendMessageAsync(Request("first"), null);
+        Task<SendMessageResponse>? second = null;
+        Task<AgentTask>? canceling = null;
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            second = server.SendMessageAsync(Request("second"), null);
+            canceling = server.CancelTaskAsync(new CancelTaskRequest { Id = "task" }, null);
+
+            var canceled = await canceling.WaitAsync(TimeSpan.FromSeconds(5));
+            await first.WaitAsync(TimeSpan.FromSeconds(5));
+            var rejected = await Assert.ThrowsAsync<A2AException>(() => second.WaitAsync(TimeSpan.FromSeconds(5)));
+
+            Assert.Equal(A2AErrorCode.UnsupportedOperation, rejected.ErrorCode);
+            Assert.Equal(TaskState.Canceled, canceled.Status.State);
+            Assert.Equal(1, executionCount);
+            Assert.False(release.Task.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await Task.WhenAll(first, (Task?)second ?? Task.CompletedTask, (Task?)canceling ?? Task.CompletedTask)
+                .WaitAsync(TimeSpan.FromSeconds(5))
+                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+        }
+    }
+
     private sealed class Handler : IAgentHandler
     {
         public required Func<RequestContext, AgentEventQueue, CancellationToken, Task> Execute { get; init; }

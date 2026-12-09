@@ -1,4 +1,5 @@
 using A2A.Extensions;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading.Channels;
 
 namespace A2A;
@@ -131,7 +132,16 @@ public partial class A2AServer
             return _progress!.Result!;
         }
 
-        internal void Start() => _ = Task.Run(() => RunAsync(CancellationToken.None), CancellationToken.None);
+        [SuppressMessage("Usage", "VSTHRD003:Avoid awaiting foreign Tasks",
+            Justification = "Lease admission is a context-free semaphore wait registered before background processing.")]
+        internal void Start()
+        {
+            var initialization = CancellationTokenSource.CreateLinkedTokenSource(_requestToken, _executionToken);
+            var pendingLease = _server._notifier.AcquireTaskExecutionLockAsync(TaskId, initialization.Token,
+                isBlockingInbound: !DetachedLifetime && !IsProactive && !_cancelHandler,
+                prioritizeCancellation: _cancelHandler);
+            _ = Task.Run(() => RunAsync(pendingLease, initialization, CancellationToken.None), CancellationToken.None);
+        }
 
         internal IAsyncEnumerable<StreamResponse> ReadAllAsync(CancellationToken cancellationToken) =>
             _responses.Reader.ReadAllAsync(cancellationToken);
@@ -192,21 +202,21 @@ public partial class A2AServer
             await StopAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        private async Task RunAsync(CancellationToken cancellationToken)
+        [SuppressMessage("Usage", "VSTHRD003:Avoid awaiting foreign Tasks",
+            Justification = "Execution leases and owner-change signals have no synchronization-context dependency.")]
+        private async Task RunAsync(Task<IDisposable> pendingLease, CancellationTokenSource initialization,
+            CancellationToken cancellationToken)
         {
             Task? producer = null;
             Exception? failure = null;
             Exception? queueFailure = null;
             IDisposable? executionLease = null;
-            Task<IDisposable>? pendingLease = null;
-            using var initialization = CancellationTokenSource.CreateLinkedTokenSource(_requestToken, _executionToken);
+            using var initializationLifetime = initialization;
             // Detached shutdown drains cleanup events; explicit task cancellation interrupts admission.
             var admissionToken = IsProactive ? _executionToken
                 : DetachedLifetime ? _admissionCancellation.Token : CancellationToken.None;
             try
             {
-                pendingLease = _server._notifier.AcquireTaskExecutionLockAsync(TaskId, initialization.Token,
-                    isBlockingInbound: !DetachedLifetime && !IsProactive && !_cancelHandler);
                 while (_cancelHandler && !pendingLease.IsCompleted)
                 {
                     var owner = _server._notifier.GetTaskExecutionLockState(TaskId);
@@ -222,9 +232,7 @@ public partial class A2AServer
                         }
                         break;
                     }
-#pragma warning disable VSTHRD003 // Owner changes are context-free signals with asynchronous continuations.
                     await Task.WhenAny(pendingLease, owner.Changed).ConfigureAwait(false);
-#pragma warning restore VSTHRD003
                 }
 
                 executionLease = await pendingLease.ConfigureAwait(false);
@@ -312,7 +320,7 @@ public partial class A2AServer
                 {
                     _server._logger.BackgroundEventProcessingFailed(cancellationError, TaskId);
                 }
-                if (executionLease is null && pendingLease is not null)
+                if (executionLease is null)
                 {
                     try
                     {

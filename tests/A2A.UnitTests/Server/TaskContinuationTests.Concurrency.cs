@@ -14,7 +14,6 @@ public sealed partial class TaskContinuationTests
         var releaseCleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cleanupFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancelCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var stopBlocking = new CancellationTokenSource();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
         async Task HoldOwnerAsync(CancellationToken cancellationToken)
@@ -43,27 +42,13 @@ public sealed partial class TaskContinuationTests
                 }
                 else
                 {
-                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(stopBlocking.Token, cancellationToken);
-                    try
-                    {
-                        await Task.Delay(Timeout.InfiniteTimeSpan, linked.Token);
-                    }
-                    catch (OperationCanceledException) when (linked.IsCancellationRequested)
-                    {
-                        await queue.EnqueueStatusUpdateAsync(new()
-                        {
-                            TaskId = context.TaskId,
-                            ContextId = context.ContextId,
-                            Status = new() { State = TaskState.Canceled },
-                        }, CancellationToken.None);
-                    }
+                    Assert.Fail("Queued sends must not execute ahead of pending cancellation.");
                 }
             },
             Cancel = async (context, queue, cancellationToken) =>
             {
                 cancelCalled.TrySetResult();
                 Assert.True(cleanupFinished.Task.IsCompleted);
-                await stopBlocking.CancelAsync();
                 await new TaskUpdater(queue, context.TaskId, context.ContextId)
                     .CancelAsync(cancellationToken: cancellationToken);
             },
@@ -81,6 +66,7 @@ public sealed partial class TaskContinuationTests
         try
         {
             await ownerStarted.Task.WaitAsync(timeout.Token);
+            // Execution.Start admits the send to the gate queue before background execution.
             sending = server.SendMessageAsync(new() { Message = UserMessage("blocking") }, null, timeout.Token);
             canceling = server.CancelTaskAsync(new() { Id = "task" }, null, timeout.Token);
             await cleanupEntered.Task.WaitAsync(timeout.Token);
@@ -89,7 +75,8 @@ public sealed partial class TaskContinuationTests
             releaseCleanup.TrySetResult();
 
             var canceled = await canceling.WaitAsync(TimeSpan.FromSeconds(5));
-            await sending.WaitAsync(TimeSpan.FromSeconds(5));
+            var rejected = await Assert.ThrowsAsync<A2AException>(() => sending.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(A2AErrorCode.UnsupportedOperation, rejected.ErrorCode);
             Assert.Equal(TaskState.Canceled, canceled.Status.State);
             Assert.True(cleanupFinished.Task.IsCompleted);
             Assert.True(cancelCalled.Task.IsCompleted);
@@ -97,7 +84,6 @@ public sealed partial class TaskContinuationTests
         finally
         {
             releaseCleanup.TrySetResult();
-            await stopBlocking.CancelAsync();
             await Task.WhenAll(owner, sending ?? Task.CompletedTask, (Task?)canceling ?? Task.CompletedTask)
                 .WaitAsync(TimeSpan.FromSeconds(5))
                 .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);

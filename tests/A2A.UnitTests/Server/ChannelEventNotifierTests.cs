@@ -183,6 +183,40 @@ public class ChannelEventNotifierTests
     }
 
     [Fact]
+    public async Task CancellationAdmission_TakesPriorityOverAlreadyQueuedProduction()
+    {
+        var notifier = new ChannelEventNotifier();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var owner = await notifier.AcquireTaskExecutionLockAsync("task", timeout.Token);
+        var production = notifier.AcquireTaskExecutionLockAsync("task", timeout.Token);
+        var cancellation = notifier.AcquireTaskExecutionLockAsync("task", timeout.Token, prioritizeCancellation: true);
+
+        owner.Dispose();
+        using var cancellationLease = await cancellation;
+        Assert.False(production.IsCompleted);
+
+        cancellationLease.Dispose();
+        using var productionLease = await production;
+    }
+
+    [Fact]
+    public async Task WithdrawnCancellationAdmission_DoesNotStrandQueuedProduction()
+    {
+        var notifier = new ChannelEventNotifier();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var canceled = new CancellationTokenSource();
+        using var owner = await notifier.AcquireTaskExecutionLockAsync("task", timeout.Token);
+        var production = notifier.AcquireTaskExecutionLockAsync("task", timeout.Token);
+        var cancellation = notifier.AcquireTaskExecutionLockAsync("task", canceled.Token, prioritizeCancellation: true);
+
+        await canceled.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancellation);
+        owner.Dispose();
+
+        using var productionLease = await production;
+    }
+
+    [Fact]
     public void Notify_DoesNotCrossTaskBoundary()
     {
         var notifier = new ChannelEventNotifier();
