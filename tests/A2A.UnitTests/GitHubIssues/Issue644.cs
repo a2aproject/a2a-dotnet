@@ -2,7 +2,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace A2A.UnitTests.GitHubIssues;
 
-public sealed class Issue644
+public sealed partial class Issue644
 {
     [Theory]
     [InlineData(null, TaskState.Canceled, 0)]

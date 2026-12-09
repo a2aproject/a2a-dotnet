@@ -93,10 +93,10 @@ public sealed class ChannelEventNotifier
 
     internal Task<IDisposable> AcquireTaskExecutionLockAsync(
         string taskId, CancellationToken cancellationToken, bool isBlockingInbound = false,
-        bool prioritizeCancellation = false, Func<CancellationToken, Task>? cancelStartup = null) =>
-        AcquireLockAsync(_executionLocks, taskId, cancellationToken, isBlockingInbound, prioritizeCancellation, cancelStartup);
+        bool prioritizeCancellation = false, Func<TaskCancellationRegistration>? beginCancellation = null) =>
+        AcquireLockAsync(_executionLocks, taskId, cancellationToken, isBlockingInbound, prioritizeCancellation, beginCancellation);
 
-    internal (bool IsBlockingInbound, Task Changed, Func<CancellationToken, Task>? CancelStartup) GetTaskExecutionLockState(string taskId)
+    internal (bool IsBlockingInbound, Task Changed, Func<TaskCancellationRegistration>? BeginCancellation) GetTaskExecutionLockState(string taskId)
     {
         if (!_executionLocks.TryGetValue(taskId, out var state))
         {
@@ -106,14 +106,14 @@ public sealed class ChannelEventNotifier
         {
             return (state.IsBlockingInbound,
                 (state.OwnerChanged ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task,
-                state.CancelStartup);
+                state.BeginCancellation);
         }
     }
 
     private static async Task<IDisposable> AcquireLockAsync(
         ConcurrentDictionary<string, TaskLockState> locks, string taskId, CancellationToken cancellationToken,
         bool isBlockingInbound = false, bool prioritizeCancellation = false,
-        Func<CancellationToken, Task>? cancelStartup = null)
+        Func<TaskCancellationRegistration>? beginCancellation = null)
     {
         while (true)
         {
@@ -154,7 +154,7 @@ public sealed class ChannelEventNotifier
                                 cancellationPending = false;
                             }
                             state.IsBlockingInbound = isBlockingInbound;
-                            state.CancelStartup = cancelStartup;
+                            state.BeginCancellation = beginCancellation;
                             state.OwnerChanged?.TrySetResult();
                             state.OwnerChanged = null;
                         }
@@ -221,7 +221,7 @@ public sealed class ChannelEventNotifier
                 lock (state)
                 {
                     state.IsBlockingInbound = false;
-                    state.CancelStartup = null;
+                    state.BeginCancellation = null;
                     state.OwnerChanged?.TrySetResult();
                     state.OwnerChanged = null;
                     state.Semaphore.Release();
@@ -237,7 +237,7 @@ public sealed class ChannelEventNotifier
         internal int References { get; set; }
         internal bool Retired { get; set; }
         internal bool IsBlockingInbound { get; set; }
-        internal Func<CancellationToken, Task>? CancelStartup { get; set; }
+        internal Func<TaskCancellationRegistration>? BeginCancellation { get; set; }
         internal TaskCompletionSource? OwnerChanged { get; set; }
         internal int CancellationWaiters { get; set; }
         internal TaskCompletionSource? CancellationAdmitted { get; set; }
