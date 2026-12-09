@@ -91,11 +91,26 @@ public sealed class ChannelEventNotifier
         string taskId, CancellationToken cancellationToken = default) =>
         AcquireLockAsync(_taskLocks, taskId, cancellationToken);
 
-    internal Task<IDisposable> AcquireTaskExecutionLockAsync(string taskId, CancellationToken cancellationToken) =>
-        AcquireLockAsync(_executionLocks, taskId, cancellationToken);
+    internal Task<IDisposable> AcquireTaskExecutionLockAsync(
+        string taskId, CancellationToken cancellationToken, bool isBlockingInbound = false) =>
+        AcquireLockAsync(_executionLocks, taskId, cancellationToken, isBlockingInbound);
+
+    internal (bool IsBlockingInbound, Task Changed) GetTaskExecutionLockState(string taskId)
+    {
+        if (!_executionLocks.TryGetValue(taskId, out var state))
+        {
+            return (false, Task.CompletedTask);
+        }
+        lock (state)
+        {
+            return (state.IsBlockingInbound,
+                (state.OwnerChanged ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task);
+        }
+    }
 
     private static async Task<IDisposable> AcquireLockAsync(
-        ConcurrentDictionary<string, TaskLockState> locks, string taskId, CancellationToken cancellationToken)
+        ConcurrentDictionary<string, TaskLockState> locks, string taskId, CancellationToken cancellationToken,
+        bool isBlockingInbound = false)
     {
         while (true)
         {
@@ -111,6 +126,12 @@ public sealed class ChannelEventNotifier
             try
             {
                 await state.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+                lock (state)
+                {
+                    state.IsBlockingInbound = isBlockingInbound;
+                    state.OwnerChanged?.TrySetResult();
+                    state.OwnerChanged = null;
+                }
                 return new TaskLockRelease(locks, taskId, state);
             }
             catch
@@ -148,7 +169,13 @@ public sealed class ChannelEventNotifier
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
             {
-                state.Semaphore.Release();
+                lock (state)
+                {
+                    state.IsBlockingInbound = false;
+                    state.OwnerChanged?.TrySetResult();
+                    state.OwnerChanged = null;
+                    state.Semaphore.Release();
+                }
                 ReleaseTaskLockReference(locks, taskId, state);
             }
         }
@@ -159,6 +186,8 @@ public sealed class ChannelEventNotifier
         internal SemaphoreSlim Semaphore { get; } = new(1, 1);
         internal int References { get; set; }
         internal bool Retired { get; set; }
+        internal bool IsBlockingInbound { get; set; }
+        internal TaskCompletionSource? OwnerChanged { get; set; }
     }
 
     private sealed class SubscriberSet
