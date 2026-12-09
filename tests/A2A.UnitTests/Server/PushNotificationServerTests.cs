@@ -30,6 +30,63 @@ public sealed class PushNotificationServerTests
         Assert.Equal(0, _validator.Calls);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task InlineConfig_DeniedBeforeValidationStorageOrExecution_UsesResolvedTaskId(bool streaming, bool continuing)
+    {
+        if (continuing)
+        {
+            await SeedAsync();
+        }
+        var policy = new DenyInlinePushPolicy();
+        await using var server = new A2AServer(_handler, _tasks, _notifier, _logger,
+            new A2AServerOptions { TaskAuthorizationFactory = _ => policy },
+            new AgentCard { Capabilities = new AgentCapabilities { PushNotifications = true } },
+            new UnreachablePushStore(), _validator, _sender);
+        var request = Request(inline: true);
+        request.Message.TaskId = continuing ? "task" : null;
+        request.Configuration!.TaskPushNotificationConfig!.TaskId = "client-supplied";
+
+        var error = await Assert.ThrowsAsync<A2AException>(async () =>
+        {
+            if (streaming)
+            {
+                await foreach (var _ in server.SendStreamingMessageAsync(request, null)) { }
+            }
+            else
+            {
+                await server.SendMessageAsync(request, null);
+            }
+        });
+
+        Assert.Equal(A2AErrorCode.TaskNotFound, error.ErrorCode);
+        var resolvedTaskId = continuing ? "task" : Assert.Single(policy.CreatedTaskIds);
+        Assert.NotEmpty(resolvedTaskId);
+        Assert.NotEqual("client-supplied", resolvedTaskId);
+        if (continuing)
+        {
+            Assert.Empty(policy.CreatedTaskIds);
+            Assert.Equal(new[]
+            {
+                ("task", A2ATaskOperation.Continue),
+                ("task", A2ATaskOperation.CreatePushNotificationConfig),
+            }, policy.Authorizations);
+            Assert.Null((await _tasks.GetTaskAsync("task"))!.History);
+        }
+        else
+        {
+            Assert.Equal((resolvedTaskId, A2ATaskOperation.CreatePushNotificationConfig),
+                Assert.Single(policy.Authorizations));
+            Assert.Null(await _tasks.GetTaskAsync(resolvedTaskId));
+        }
+        Assert.Equal(0, _validator.Calls);
+        Assert.Equal(0, _handler.Calls);
+        Assert.Empty(_sender.Events);
+    }
+
     [Fact]
     public async Task Crud_GeneratesIdsRejectsDuplicatesAndRedactsOnlyResponses()
     {
@@ -595,6 +652,41 @@ public sealed class PushNotificationServerTests
             inner.ListAsync(request, cancellationToken);
         public Task DeleteAsync(string taskId, string configId, string? version = null, CancellationToken cancellationToken = default) =>
             inner.DeleteAsync(taskId, configId, version, cancellationToken);
+    }
+
+    private sealed class DenyInlinePushPolicy : ITaskAuthorization
+    {
+        internal List<string> CreatedTaskIds { get; } = [];
+        internal List<(string TaskId, A2ATaskOperation Operation)> Authorizations { get; } = [];
+
+        public ValueTask OnTaskCreatedAsync(string taskId, CancellationToken cancellationToken = default)
+        {
+            CreatedTaskIds.Add(taskId);
+            return ValueTask.CompletedTask;
+        }
+        public ValueTask AuthorizeAsync(string taskId, A2ATaskOperation operation, CancellationToken cancellationToken = default)
+        {
+            Authorizations.Add((taskId, operation));
+            return operation == A2ATaskOperation.CreatePushNotificationConfig
+                ? ValueTask.FromException(new A2AException("Task not found.", A2AErrorCode.TaskNotFound))
+                : ValueTask.CompletedTask;
+        }
+        public Task<ListTasksResponse> ListTasksAsync(ITaskStore taskStore, ListTasksRequest request, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class UnreachablePushStore : IPushNotificationStore
+    {
+        public Task<PushNotificationConfigSnapshot> SaveAsync(TaskPushNotificationConfig config, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Authorization must run before push storage.");
+        public Task<PushNotificationConfigSnapshot?> GetAsync(string taskId, string configId, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Authorization must run before push storage.");
+        public Task<IReadOnlyList<PushNotificationConfigSnapshot>> GetAllAsync(string taskId, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Authorization must run before push storage.");
+        public Task<ListTaskPushNotificationConfigsResponse> ListAsync(ListTaskPushNotificationConfigsRequest request, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Authorization must run before push storage.");
+        public Task DeleteAsync(string taskId, string configId, string? version = null, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Authorization must run before push storage.");
     }
 
     private sealed class TaskStoreProbe(ITaskStore inner) : ITaskStore

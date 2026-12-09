@@ -6,6 +6,19 @@ namespace A2A;
 public sealed class A2AServerOptions
 {
     /// <summary>
+    /// Optional factory that captures a host-authenticated caller in a request-specific task policy.
+    /// An unset factory preserves the existing host-managed authorization behavior.
+    /// </summary>
+    /// <remarks>
+    /// Called once per inbound task operation, before task access. A configured factory must
+    /// return a policy; returning null fails closed. Capture caller data here rather than accessing
+    /// a live HTTP context during detached execution. The factory also applies without extension
+    /// negotiation, in which case its argument is null. Custom operations and
+    /// <c>A2A.A2AServer.ContinueTaskAsync</c> remain host-authorized entry points.
+    /// </remarks>
+    public Func<A2ARequestContext?, ITaskAuthorization?>? TaskAuthorizationFactory { get; set; }
+
+    /// <summary>
     /// Whether the agent supports streaming message responses. Default: true.
     /// </summary>
     /// <remarks>

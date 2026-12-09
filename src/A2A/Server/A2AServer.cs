@@ -186,6 +186,10 @@ public partial class A2AServer : IA2ARequestHandler, IAsyncDisposable
                 A2AErrorCode.InvalidParams);
         }
 
+        if (GetTaskAuthorization(requestContext) is { } authorization)
+        {
+            await authorization.AuthorizeAsync(request.Id, A2ATaskOperation.Get, cancellationToken).ConfigureAwait(false);
+        }
         var task = await _taskStore.GetTaskAsync(request.Id, cancellationToken).ConfigureAwait(false)
             ?? throw new A2AException($"Task '{request.Id}' not found.", A2AErrorCode.TaskNotFound);
 
@@ -213,7 +217,9 @@ public partial class A2AServer : IA2ARequestHandler, IAsyncDisposable
                 A2AErrorCode.InvalidParams);
         }
 
-        return await _taskStore.ListTasksAsync(request, cancellationToken).ConfigureAwait(false);
+        return GetTaskAuthorization(requestContext) is { } authorization
+            ? await authorization.ListTasksAsync(_taskStore, request, cancellationToken).ConfigureAwait(false)
+            : await _taskStore.ListTasksAsync(request, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -223,6 +229,11 @@ public partial class A2AServer : IA2ARequestHandler, IAsyncDisposable
         using var activity = A2ADiagnostics.Source.StartActivity("A2AServer.CancelTask", ActivityKind.Internal);
         activity?.SetTag("a2a.task.id", request.Id);
 
+        var authorization = GetTaskAuthorization(requestContext);
+        if (authorization is not null)
+        {
+            await authorization.AuthorizeAsync(request.Id, A2ATaskOperation.Cancel, cancellationToken).ConfigureAwait(false);
+        }
         var task = await _taskStore.GetTaskAsync(request.Id, cancellationToken).ConfigureAwait(false)
             ?? throw new A2AException($"Task '{request.Id}' not found.", A2AErrorCode.TaskNotFound);
 
@@ -247,6 +258,7 @@ public partial class A2AServer : IA2ARequestHandler, IAsyncDisposable
             StreamingResponse = false,
             Metadata = request.Metadata,
             ExtensionActivation = requestContext,
+            TaskAuthorization = authorization,
         };
 
         var execution = StartExecution(context, detachedLifetime: false, cancelHandler: true, cancellationToken);
@@ -276,6 +288,10 @@ public partial class A2AServer : IA2ARequestHandler, IAsyncDisposable
         using var activity = A2ADiagnostics.Source.StartActivity("A2AServer.SubscribeToTask", ActivityKind.Internal);
         activity?.SetTag("a2a.task.id", request.Id);
 
+        if (GetTaskAuthorization(requestContext) is { } authorization)
+        {
+            await authorization.AuthorizeAsync(request.Id, A2ATaskOperation.Subscribe, cancellationToken).ConfigureAwait(false);
+        }
         AgentTask currentTask;
         Channel<StreamResponse> channel;
 
@@ -316,31 +332,47 @@ public partial class A2AServer : IA2ARequestHandler, IAsyncDisposable
     }
 
     /// <inheritdoc />
-    public virtual Task<TaskPushNotificationConfig> CreateTaskPushNotificationConfigAsync(
+    public virtual async Task<TaskPushNotificationConfig> CreateTaskPushNotificationConfigAsync(
         TaskPushNotificationConfig config, A2ARequestContext? requestContext, CancellationToken cancellationToken = default)
     {
-        return PushNotifications.CreateAsync(config, cancellationToken);
+        if (GetTaskAuthorization(requestContext) is { } authorization)
+        {
+            await authorization.AuthorizeAsync(config.TaskId ?? string.Empty, A2ATaskOperation.CreatePushNotificationConfig, cancellationToken).ConfigureAwait(false);
+        }
+        return await PushNotifications.CreateAsync(config, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
-    public virtual Task<TaskPushNotificationConfig> GetTaskPushNotificationConfigAsync(
+    public virtual async Task<TaskPushNotificationConfig> GetTaskPushNotificationConfigAsync(
         GetTaskPushNotificationConfigRequest request, A2ARequestContext? requestContext, CancellationToken cancellationToken = default)
     {
-        return PushNotifications.GetAsync(request, cancellationToken);
+        if (GetTaskAuthorization(requestContext) is { } authorization)
+        {
+            await authorization.AuthorizeAsync(request.TaskId, A2ATaskOperation.GetPushNotificationConfig, cancellationToken).ConfigureAwait(false);
+        }
+        return await PushNotifications.GetAsync(request, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
-    public virtual Task<ListTaskPushNotificationConfigsResponse> ListTaskPushNotificationConfigsAsync(
+    public virtual async Task<ListTaskPushNotificationConfigsResponse> ListTaskPushNotificationConfigsAsync(
         ListTaskPushNotificationConfigsRequest request, A2ARequestContext? requestContext, CancellationToken cancellationToken = default)
     {
-        return PushNotifications.ListAsync(request, cancellationToken);
+        if (GetTaskAuthorization(requestContext) is { } authorization)
+        {
+            await authorization.AuthorizeAsync(request.TaskId, A2ATaskOperation.ListPushNotificationConfigs, cancellationToken).ConfigureAwait(false);
+        }
+        return await PushNotifications.ListAsync(request, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
-    public virtual Task DeleteTaskPushNotificationConfigAsync(
+    public virtual async Task DeleteTaskPushNotificationConfigAsync(
         DeleteTaskPushNotificationConfigRequest request, A2ARequestContext? requestContext, CancellationToken cancellationToken = default)
     {
-        return PushNotifications.DeleteAsync(request, cancellationToken);
+        if (GetTaskAuthorization(requestContext) is { } authorization)
+        {
+            await authorization.AuthorizeAsync(request.TaskId, A2ATaskOperation.DeletePushNotificationConfig, cancellationToken).ConfigureAwait(false);
+        }
+        await PushNotifications.DeleteAsync(request, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -356,6 +388,11 @@ public partial class A2AServer : IA2ARequestHandler, IAsyncDisposable
     }
 
     // ─── Private Helpers ───
+
+    private ITaskAuthorization? GetTaskAuthorization(A2ARequestContext? requestContext) =>
+        _options.TaskAuthorizationFactory is { } factory
+            ? factory(requestContext) ?? throw new InvalidOperationException("The configured task authorization factory returned no policy.")
+            : null;
 
     /// <summary>
     /// Attempts to transition a task to <see cref="TaskState.Failed"/> after a background
@@ -405,12 +442,17 @@ public partial class A2AServer : IA2ARequestHandler, IAsyncDisposable
         {
             PushNotifications.EnsureEnabled();
         }
+        var authorization = GetTaskAuthorization(requestContext);
         AgentTask? existingTask = null;
         var taskId = request.Message.TaskId;
         var contextId = request.Message.ContextId;
 
         if (!string.IsNullOrEmpty(taskId))
         {
+            if (authorization is not null)
+            {
+                await authorization.AuthorizeAsync(taskId, A2ATaskOperation.Continue, cancellationToken).ConfigureAwait(false);
+            }
             existingTask = await _taskStore.GetTaskAsync(taskId, cancellationToken).ConfigureAwait(false)
                 ?? throw new A2AException($"Task '{taskId}' not found.", A2AErrorCode.TaskNotFound);
             if (contextId is not null &&
@@ -427,16 +469,25 @@ public partial class A2AServer : IA2ARequestHandler, IAsyncDisposable
         {
             Message = request.Message,
             Task = existingTask,
-            TaskId = taskId ?? Guid.NewGuid().ToString("N"),
+            TaskId = string.IsNullOrEmpty(taskId) ? Guid.NewGuid().ToString("N") : taskId,
             ContextId = contextId ?? Guid.NewGuid().ToString("N"),
             ClientProvidedContextId = contextId is not null,
             StreamingResponse = streamingResponse,
             ExtensionActivation = requestContext,
+            TaskAuthorization = authorization,
             Configuration = request.Configuration,
             Metadata = request.Metadata,
         };
+        if (existingTask is null && authorization is not null)
+        {
+            await authorization.OnTaskCreatedAsync(context.TaskId, cancellationToken).ConfigureAwait(false);
+        }
         if (request.Configuration?.TaskPushNotificationConfig is { } config)
         {
+            if (authorization is not null)
+            {
+                await authorization.AuthorizeAsync(context.TaskId, A2ATaskOperation.CreatePushNotificationConfig, cancellationToken).ConfigureAwait(false);
+            }
             context.PushNotifications = await PushNotifications.PrepareInlineAsync(
                 config, context.TaskId, cancellationToken).ConfigureAwait(false);
         }

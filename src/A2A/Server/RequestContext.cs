@@ -39,6 +39,13 @@ public sealed class RequestContext
     /// </summary>
     public A2ARequestContext? ExtensionActivation { get; init; }
 
+    /// <summary>
+    /// Gets the host task-authorization policy captured for the inbound request.
+    /// The same instance is retained across streaming, queued, and detached execution.
+    /// Null means the host did not configure a policy or this is a trusted server-side continuation.
+    /// </summary>
+    public ITaskAuthorization? TaskAuthorization { get; init; }
+
     /// <summary>The incoming client message. Throws when this is a proactive continuation.</summary>
     /// <remarks>Use <see cref="IncomingMessage"/> in code that also handles proactive execution.</remarks>
     public required Message Message
