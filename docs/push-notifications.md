@@ -265,6 +265,10 @@ takes priority over queued production so a fresh handler cannot strand its
 buffered terminal event behind new work. Queued producers reload the resulting
 task state and reject execution if cancellation made it terminal. Execution-gate
 admission is registered synchronously before background processing is scheduled.
+Cancellation during blocking context initialization also signals the execution
+token and prevents agent invocation. If it races the handler's synchronous startup,
+the handler receives a canceled token while cleanup events are still persisted
+using the original request's cancellation lifetime.
 
 Cancellation handlers use an unbounded event buffer so queue backpressure cannot
 prevent them from signaling cancellation. They should emit a finite cleanup

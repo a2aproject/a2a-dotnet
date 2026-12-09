@@ -86,6 +86,8 @@ public partial class A2AServer
         private Task? _cancelCallbacks;
         private bool _finished;
         private bool _abandoned;
+        private bool _producerInvocationCompleted;
+        private bool _startupInterrupted;
         private RequestContext? _context;
         private Exception? _failure;
         private Exception? _producerFailure;
@@ -137,9 +139,11 @@ public partial class A2AServer
         internal void Start()
         {
             var initialization = CancellationTokenSource.CreateLinkedTokenSource(_requestToken, _executionToken);
+            bool isBlockingInbound = !DetachedLifetime && !IsProactive && !_cancelHandler;
             var pendingLease = _server._notifier.AcquireTaskExecutionLockAsync(TaskId, initialization.Token,
-                isBlockingInbound: !DetachedLifetime && !IsProactive && !_cancelHandler,
-                prioritizeCancellation: _cancelHandler);
+                isBlockingInbound: isBlockingInbound,
+                prioritizeCancellation: _cancelHandler,
+                cancelStartup: isBlockingInbound ? CancelStartupAsync : null);
             _ = Task.Run(() => RunAsync(pendingLease, initialization, CancellationToken.None), CancellationToken.None);
         }
 
@@ -155,6 +159,19 @@ public partial class A2AServer
                     // Only the response-channel writer observes this token, not agent code.
                     _responseStop.Cancel();
                 }
+            }
+        }
+
+        private Task CancelStartupAsync(CancellationToken cancellationToken)
+        {
+            lock (_gate)
+            {
+                if (_finished || _producerInvocationCompleted)
+                {
+                    return Task.CompletedTask;
+                }
+                _startupInterrupted = true;
+                return CancelAsync(cancelAdmission: false, cancellationToken);
             }
         }
 
@@ -224,6 +241,10 @@ public partial class A2AServer
                     {
                         // Let cancellation signal request-bound work before joining its publication.
                         _context = await _initializeContext(initialization.Token).ConfigureAwait(false);
+                        if (owner.CancelStartup is { } cancelStartup)
+                        {
+                            await cancelStartup(initialization.Token).ConfigureAwait(false);
+                        }
                         producer = Task.Run(() => ExecuteHandlerAsync(_executionToken), CancellationToken.None);
                         await Task.WhenAny(pendingLease, producer).ConfigureAwait(false);
                         if (producer.IsFaulted || producer.IsCanceled)
@@ -283,7 +304,15 @@ public partial class A2AServer
                     {
                         throw new OperationCanceledException("Agent event publication was abandoned.", _executionToken);
                     }
-                    var persistenceToken = DetachedLifetime ? CancellationToken.None : _executionToken;
+                    CancellationToken persistenceToken;
+                    lock (_gate)
+                    {
+                        // Startup cancellation must not interrupt an event already being persisted.
+                        bool preserveStartupEvents = !_cancelHandler && !IsProactive &&
+                            (!_producerInvocationCompleted || _startupInterrupted);
+                        persistenceToken = DetachedLifetime ? CancellationToken.None
+                            : preserveStartupEvents ? _requestToken : _executionToken;
+                    }
                     if (await _server.ApplyEventAsync(response, Context, persistenceToken, admissionToken).ConfigureAwait(false))
                     {
                         await WriteResponseAsync(response, _responseToken).ConfigureAwait(false);
@@ -422,7 +451,20 @@ public partial class A2AServer
                 }
                 else
                 {
-                    await _server._handler.ExecuteAsync(Context, _events, cancellationToken).ConfigureAwait(false);
+                    Task handler;
+                    try
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        handler = _server._handler.ExecuteAsync(Context, _events, cancellationToken);
+                    }
+                    finally
+                    {
+                        lock (_gate)
+                        {
+                            _producerInvocationCompleted = true;
+                        }
+                    }
+                    await handler.ConfigureAwait(false);
                 }
             }
             catch (Exception exception)

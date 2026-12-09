@@ -293,7 +293,7 @@ public sealed class PushNotificationServerTests
     }
 
     [Fact]
-    public async Task ConcurrentCancel_WaitsForPriorExecutionAndKeepsEnqueueOrderWithoutHoldingTaskLock()
+    public async Task ConcurrentCancel_BeforeHandlerStartupWaitsForPriorPublicationWithoutHoldingTaskLock()
     {
         await SeedAsync();
         await using var server = Server();
@@ -331,12 +331,12 @@ public sealed class PushNotificationServerTests
             }
             resume.TrySetResult();
             await canceling.WaitAsync(TimeSpan.FromSeconds(5));
-            await sending.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sending.WaitAsync(TimeSpan.FromSeconds(5)));
             Assert.Equal(TaskState.Canceled, (await _tasks.GetTaskAsync("task"))!.Status.State);
-            Assert.Equal(3, _sender.Events.Count);
+            Assert.Equal(0, _handler.Calls);
+            Assert.Equal(2, _sender.Events.Count);
             Assert.NotNull(_sender.Events[0].Response.Message);
-            Assert.Equal(TaskState.InputRequired, _sender.Events[1].Response.StatusUpdate!.Status.State);
-            Assert.Equal(TaskState.Canceled, _sender.Events[2].Response.StatusUpdate!.Status.State);
+            Assert.Equal(TaskState.Canceled, _sender.Events[1].Response.StatusUpdate!.Status.State);
         }
         finally
         {
