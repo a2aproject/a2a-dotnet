@@ -200,8 +200,24 @@ public partial class A2AServer
                 : DetachedLifetime ? _admissionCancellation.Token : CancellationToken.None;
             try
             {
+                if (_cancelHandler)
+                {
+                    bool hasBlockingExecution;
+                    lock (_server._executionGate)
+                    {
+                        hasBlockingExecution = _server._executions.Any(item =>
+                            item.TaskId == TaskId && !item.DetachedLifetime && !item.IsProactive && !item._cancelHandler);
+                    }
+                    if (hasBlockingExecution)
+                    {
+                        // Let cancellation signal request-bound work before joining its publication.
+                        _context = await _initializeContext(initialization.Token).ConfigureAwait(false);
+                        producer = Task.Run(() => ExecuteHandlerAsync(_executionToken), CancellationToken.None);
+                    }
+                }
+
                 executionLease = await _server._notifier.AcquireTaskExecutionLockAsync(TaskId, initialization.Token).ConfigureAwait(false);
-                _context = await _initializeContext(initialization.Token).ConfigureAwait(false);
+                _context ??= await _initializeContext(initialization.Token).ConfigureAwait(false);
                 if (!_cancelHandler &&
                     Context.IsContinuation &&
                     Context.IncomingMessage is not null &&
@@ -211,7 +227,7 @@ public partial class A2AServer
                         Context, initialization.Token, admissionToken).ConfigureAwait(false);
                 }
 
-                producer = Task.Run(() => ExecuteHandlerAsync(_executionToken), CancellationToken.None);
+                producer ??= Task.Run(() => ExecuteHandlerAsync(_executionToken), CancellationToken.None);
                 if (Context.StreamingResponse &&
                     Context.Task is not null)
                 {
