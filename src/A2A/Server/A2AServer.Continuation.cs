@@ -13,8 +13,10 @@ public partial class A2AServer
     /// <exception cref="TaskContinuationException">A prerequisite or execution stage failed; committed progress is included.</exception>
     /// <remarks>
     /// Requires an active task-scoped push registration. Same-task executions sharing a notifier
-    /// are serialized for their complete producer/publication lifetime. This is process-local,
-    /// not distributed coordination. Acceptance does not imply webhook receipt. The host must
+    /// are serialized for their complete producer/publication lifetime, except cancellation
+    /// handlers may run concurrently to signal blocking inbound work; their publication still
+    /// waits for the execution gate. This is process-local, not distributed coordination.
+    /// Acceptance does not imply webhook receipt. The host must
     /// authorize external triggers before calling this method. Producers must honor cancellation
     /// and must not await another execution for the same task.
     /// </remarks>

@@ -351,9 +351,11 @@ public sealed partial class TaskContinuationTests
     private sealed class Handler : IAgentHandler
     {
         public Func<RequestContext, AgentEventQueue, CancellationToken, Task>? Execute { get; init; }
+        public Func<RequestContext, AgentEventQueue, CancellationToken, Task>? Cancel { get; init; }
         public Task ExecuteAsync(RequestContext context, AgentEventQueue eventQueue, CancellationToken cancellationToken) =>
             Execute?.Invoke(context, eventQueue, cancellationToken) ?? throw new InvalidOperationException("Inbound handler must not run.");
         public Task CancelAsync(RequestContext context, AgentEventQueue eventQueue, CancellationToken cancellationToken) =>
+            Cancel?.Invoke(context, eventQueue, cancellationToken) ??
             new TaskUpdater(eventQueue, context.TaskId, context.ContextId).CancelAsync(cancellationToken: cancellationToken).AsTask();
     }
 
