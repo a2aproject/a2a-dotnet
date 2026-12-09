@@ -127,6 +127,74 @@ public class TaskAuthorizationTests
         Assert.Same(policy, handler.Authorization);
     }
 
+    [Theory]
+    [InlineData(A2ATaskOperation.Continue)]
+    [InlineData(A2ATaskOperation.Cancel)]
+    public async Task QueuedExecution_ReauthorizesCapturedPolicyBeforeStorageOrExecution(A2ATaskOperation operation)
+    {
+        var tasks = new InMemoryTaskStore();
+        await tasks.SaveTaskAsync("private", new AgentTask
+        {
+            Id = "private", ContextId = "context",
+            Status = new TaskStatus { State = TaskState.InputRequired },
+            History = [Message("private").Message],
+        });
+        var notifier = new ChannelEventNotifier();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var owner = new A2AServer(new HoldingHandler(release), tasks, notifier,
+            NullLogger<A2AServer>.Instance);
+        var owners = new Dictionary<string, string>(StringComparer.Ordinal) { ["private"] = "alice" };
+        var policy = new OwnerPolicy("alice", owners);
+        var caller = policy;
+        var factoryCalls = 0;
+        var store = new RecordingTaskStore(tasks);
+        await using var server = new A2AServer(new UnreachableHandler(), store, notifier,
+            NullLogger<A2AServer>.Instance, new A2AServerOptions
+            {
+                TaskAuthorizationFactory = _ =>
+                {
+                    factoryCalls++;
+                    return caller;
+                },
+            });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        try
+        {
+            var holdingRequest = Message("private");
+            holdingRequest.Configuration = new SendMessageConfiguration { ReturnImmediately = true };
+            await owner.SendMessageAsync(holdingRequest, null, timeout.Token);
+            var history = (await tasks.GetTaskAsync("private"))!.History!.Select(message => message.MessageId).ToArray();
+
+            Task pending = operation == A2ATaskOperation.Cancel
+                ? server.CancelTaskAsync(new CancelTaskRequest { Id = "private" }, null, timeout.Token)
+                : server.SendMessageAsync(Message("private"), null, timeout.Token);
+
+            Assert.False(pending.IsCompleted);
+            Assert.Equal(1, store.Reads);
+            Assert.Equal(("private", operation), Assert.Single(policy.Authorizations));
+
+            owners["private"] = "bob";
+            caller = new OwnerPolicy("bob", owners);
+            release.TrySetResult();
+
+            var error = await Assert.ThrowsAsync<A2AException>(() => pending.WaitAsync(timeout.Token));
+            Assert.Equal(A2AErrorCode.TaskNotFound, error.ErrorCode);
+            Assert.Equal(1, factoryCalls);
+            Assert.Empty(caller.Authorizations);
+            Assert.Equal(new[] { ("private", operation), ("private", operation) }, policy.Authorizations);
+            Assert.Equal(1, store.Reads);
+            Assert.Equal(0, store.Writes);
+            var task = (await tasks.GetTaskAsync("private"))!;
+            Assert.Equal(history, task.History!.Select(message => message.MessageId));
+            Assert.Equal(TaskState.InputRequired, task.Status.State);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
     private static A2AServer CreateServer(ITaskAuthorization policy) =>
         new(new UnreachableHandler(), new UnreachableStore(), new ChannelEventNotifier(),
             NullLogger<A2AServer>.Instance,
@@ -178,16 +246,53 @@ public class TaskAuthorizationTests
 
     private sealed class OwnerPolicy(string caller, Dictionary<string, string> owners) : ITaskAuthorization
     {
+        public List<(string TaskId, A2ATaskOperation Operation)> Authorizations { get; } = [];
+
         public ValueTask OnTaskCreatedAsync(string taskId, CancellationToken cancellationToken = default)
         {
             owners.Add(taskId, caller);
             return ValueTask.CompletedTask;
         }
-        public ValueTask AuthorizeAsync(string taskId, A2ATaskOperation operation, CancellationToken cancellationToken = default) =>
-            owners.TryGetValue(taskId, out var owner) && owner == caller
+        public ValueTask AuthorizeAsync(string taskId, A2ATaskOperation operation, CancellationToken cancellationToken = default)
+        {
+            Authorizations.Add((taskId, operation));
+            return owners.TryGetValue(taskId, out var owner) && owner == caller
                 ? ValueTask.CompletedTask
                 : ValueTask.FromException(new A2AException("Task not found.", A2AErrorCode.TaskNotFound));
+        }
         public Task<ListTasksResponse> ListTasksAsync(ITaskStore taskStore, ListTasksRequest request, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class RecordingTaskStore(ITaskStore inner) : ITaskStore
+    {
+        public int Reads { get; private set; }
+        public int Writes { get; private set; }
+
+        public Task<AgentTask?> GetTaskAsync(string taskId, CancellationToken cancellationToken = default)
+        {
+            Reads++;
+            return inner.GetTaskAsync(taskId, cancellationToken);
+        }
+        public Task SaveTaskAsync(string taskId, AgentTask task, CancellationToken cancellationToken = default)
+        {
+            Writes++;
+            return inner.SaveTaskAsync(taskId, task, cancellationToken);
+        }
+        public Task DeleteTaskAsync(string taskId, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<ListTasksResponse> ListTasksAsync(ListTasksRequest request, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class HoldingHandler(TaskCompletionSource release) : IAgentHandler
+    {
+        public async Task ExecuteAsync(RequestContext context, AgentEventQueue eventQueue, CancellationToken cancellationToken)
+        {
+            await eventQueue.EnqueueTaskAsync(context.Task!, cancellationToken);
+            await release.Task.WaitAsync(cancellationToken);
+        }
+        public Task CancelAsync(RequestContext context, AgentEventQueue eventQueue, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
     }
 
