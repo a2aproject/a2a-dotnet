@@ -325,7 +325,8 @@ internal static class A2AHttpProcessor
             return new A2AResponseResult(result);
         }, taskId, cancellationToken);
 
-    // REST handler: Delete push notification config
+    // REST handler: Delete push notification config.
+    // The method returns google.protobuf.Empty, so a successful delete responds with an empty JSON object.
     internal static Task<IResult> DeletePushNotificationConfigRestAsync(
         IA2ARequestHandler requestHandler, ILogger logger, string taskId, string configId, CancellationToken cancellationToken,
         A2ARequestContext? requestContext = null)
@@ -333,7 +334,7 @@ internal static class A2AHttpProcessor
         {
             var request = new DeleteTaskPushNotificationConfigRequest { TaskId = taskId, Id = configId };
             await requestHandler.DeleteTaskPushNotificationConfigAsync(request, requestContext, ct).ConfigureAwait(false);
-            return Results.NoContent();
+            return Results.Text("{}", "application/a2a+json");
         }, taskId, cancellationToken);
 }
 
