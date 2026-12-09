@@ -264,7 +264,7 @@ public partial class A2AServer
                     await Task.WhenAny(pendingLease, owner.Changed).WaitAsync(initialization.Token).ConfigureAwait(false);
                 }
 
-                executionLease = await pendingLease.ConfigureAwait(false);
+                executionLease = await pendingLease.WaitAsync(initialization.Token).ConfigureAwait(false);
                 _context ??= await _initializeContext(initialization.Token).ConfigureAwait(false);
                 if (!_cancelHandler &&
                     Context.IsContinuation &&

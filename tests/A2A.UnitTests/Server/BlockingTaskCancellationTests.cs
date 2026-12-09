@@ -1,8 +1,8 @@
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace A2A.UnitTests.GitHubIssues;
+namespace A2A.UnitTests.Server;
 
-public sealed partial class Issue644
+public sealed partial class BlockingTaskCancellationTests
 {
     [Theory]
     [InlineData(null, TaskState.Canceled, 0)]

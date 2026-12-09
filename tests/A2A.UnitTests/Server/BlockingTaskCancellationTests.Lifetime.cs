@@ -1,8 +1,8 @@
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace A2A.UnitTests.GitHubIssues;
+namespace A2A.UnitTests.Server;
 
-public sealed partial class Issue644
+public sealed partial class BlockingTaskCancellationTests
 {
     [Fact]
     public async Task RejectedCancellationDuringInitialization_DoesNotAbortTheSend()
@@ -161,6 +161,76 @@ public sealed partial class Issue644
             releaseCleanup.TrySetResult();
             await cancelRequest.CancelAsync();
             await Task.WhenAll(first, (Task?)second ?? Task.CompletedTask, (Task?)canceling ?? Task.CompletedTask)
+                .WaitAsync(TimeSpan.FromSeconds(5))
+                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+        }
+    }
+
+    [Fact]
+    public async Task AbortedAcceptedCancellation_DoesNotWaitForOwnerCleanupOrLeakTheGate()
+    {
+        var store = new InMemoryTaskStore();
+        await store.SaveTaskAsync("task", new AgentTask
+        {
+            Id = "task",
+            ContextId = "context",
+            Status = new TaskStatus { State = TaskState.Working },
+        });
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cleanupEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancelRequest = new CancellationTokenSource();
+        var handler = new Handler
+        {
+            Execute = async (context, events, cancellationToken) =>
+            {
+                started.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    cleanupEntered.TrySetResult();
+                    await releaseCleanup.Task;
+                    await events.EnqueueStatusUpdateAsync(new TaskStatusUpdateEvent
+                    {
+                        TaskId = context.TaskId,
+                        ContextId = context.ContextId,
+                        Status = new TaskStatus { State = TaskState.InputRequired },
+                    }, CancellationToken.None);
+                }
+            },
+            Cancel = (context, events, cancellationToken) =>
+                new TaskUpdater(events, context.TaskId, context.ContextId)
+                    .CancelAsync(cancellationToken: cancellationToken).AsTask(),
+        };
+        var notifier = new ChannelEventNotifier();
+        await using var server = new A2AServer(handler, store, notifier,
+            NullLogger<A2AServer>.Instance, new A2AServerOptions { AutoAppendHistory = false });
+        var sending = server.SendMessageAsync(CancellationLifetimeRequest("continue"), null);
+        Task<AgentTask>? canceling = null;
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            canceling = server.CancelTaskAsync(new CancelTaskRequest { Id = "task" }, null, cancelRequest.Token);
+            await cleanupEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.ThrowsAsync<TimeoutException>(() => canceling.WaitAsync(TimeSpan.FromMilliseconds(200)));
+            await cancelRequest.CancelAsync();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceling.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.False(releaseCleanup.Task.IsCompleted);
+            Assert.False(sending.IsCompleted);
+            releaseCleanup.TrySetResult();
+            Assert.Equal(TaskState.InputRequired, (await sending.WaitAsync(TimeSpan.FromSeconds(5))).Task!.Status.State);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var lease = await notifier.AcquireTaskExecutionLockAsync("task", timeout.Token);
+        }
+        finally
+        {
+            releaseCleanup.TrySetResult();
+            await cancelRequest.CancelAsync();
+            await Task.WhenAll(sending, (Task?)canceling ?? Task.CompletedTask)
                 .WaitAsync(TimeSpan.FromSeconds(5))
                 .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
         }

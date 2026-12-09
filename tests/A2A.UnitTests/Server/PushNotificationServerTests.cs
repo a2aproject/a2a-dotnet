@@ -300,6 +300,7 @@ public sealed class PushNotificationServerTests
         await server.CreateTaskPushNotificationConfigAsync(Config(), null);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelAccepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var channel = _notifier.CreateChannel("task");
         _sender.OnEnqueue = async (_, _, cancellationToken) =>
         {
@@ -315,6 +316,12 @@ public sealed class PushNotificationServerTests
             ContextId = context.ContextId,
             Status = new() { State = TaskState.InputRequired },
         }, cancellationToken).AsTask();
+        _handler.Cancel = async (context, queue, cancellationToken) =>
+        {
+            await new TaskUpdater(queue, context.TaskId, context.ContextId)
+                .CancelAsync(cancellationToken: cancellationToken);
+            cancelAccepted.TrySetResult();
+        };
         var request = Request(inline: false);
         request.Message.TaskId = "task";
         var sending = server.SendMessageAsync(request, null);
@@ -329,6 +336,7 @@ public sealed class PushNotificationServerTests
             {
                 Assert.Equal(TaskState.Submitted, (await _tasks.GetTaskAsync("task"))!.Status.State);
             }
+            await cancelAccepted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             resume.TrySetResult();
             await canceling.WaitAsync(TimeSpan.FromSeconds(5));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sending.WaitAsync(TimeSpan.FromSeconds(5)));
@@ -522,6 +530,7 @@ public sealed class PushNotificationServerTests
     private sealed class Handler : IAgentHandler
     {
         internal Func<RequestContext, AgentEventQueue, CancellationToken, Task> Execute { get; set; } = (_, _, _) => Task.CompletedTask;
+        internal Func<RequestContext, AgentEventQueue, CancellationToken, Task>? Cancel { get; set; }
         internal int Calls { get; private set; }
         internal string? TaskId { get; private set; }
         public Task ExecuteAsync(RequestContext context, AgentEventQueue eventQueue, CancellationToken cancellationToken)
@@ -531,6 +540,7 @@ public sealed class PushNotificationServerTests
             return Execute(context, eventQueue, cancellationToken);
         }
         public Task CancelAsync(RequestContext context, AgentEventQueue eventQueue, CancellationToken cancellationToken) =>
+            Cancel?.Invoke(context, eventQueue, cancellationToken) ??
             new TaskUpdater(eventQueue, context.TaskId, context.ContextId).CancelAsync(cancellationToken: cancellationToken).AsTask();
     }
 
