@@ -12,7 +12,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.TestHost">
-      <VersionOverride Condition="'$(TargetFramework)' == 'net8.0'">8.0.15</VersionOverride>
+      <VersionOverride Condition="'$(TargetFramework)' == 'net8.0'">8.0.34</VersionOverride>
     </PackageReference>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />

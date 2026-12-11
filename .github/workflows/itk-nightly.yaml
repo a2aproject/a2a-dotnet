@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: itk-nightly
+  group: itk-nightly-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -52,14 +52,36 @@ jobs:
             itk-launcher-${{ runner.os }}-
 
       - name: Run Nightly ITK Tests
-        run: bash run_itk.sh
+        run: |
+          # Follow logs before the shared driver's cleanup removes the container.
+          (
+            until [ "$(docker inspect --format '{{.State.Running}}' itk-service 2>/dev/null)" = true ]; do
+              sleep 1
+            done
+            exec docker logs --follow --timestamps itk-service
+          ) > itk-service.log 2>&1 &
+          log_pid=$!
+          trap 'kill "$log_pid" 2>/dev/null || true' EXIT
+          bash run_itk.sh
         working-directory: itk
         env:
           A2A_ITK_REVISION: a39f6eb05c58aa41d4f46a758e73c2df1c3be49c
           ITK_NIGHTLY_RUN: "True"
           ITK_SKIP_BUILD: "1"
 
+      - name: Upload ITK diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: itk-diagnostics-dotnet-nightly
+          path: |
+            itk/itk-service.log
+            itk/raw_results.json
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Upload Results to Rolling Release
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: "nightly-metrics"
