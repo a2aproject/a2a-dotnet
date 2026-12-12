@@ -21,7 +21,7 @@
         <PackageVersion Include="System.Net.ServerSentEvents" Version="10.0.16" />
         <!-- Testing / samples dependencies -->
         <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="10.0.16" />
-        <PackageVersion Include="JsonSchema.Net" Version="9.7.0" />
+        <PackageVersion Include="JsonSchema.Net" Version="9.7.1" />
         <PackageVersion Include="Microsoft.Extensions.AI.Abstractions" Version="11.0.1" />
         <PackageVersion Include="Microsoft.Extensions.Hosting" Version="9.0.23" />
         <PackageVersion Include="Microsoft.SemanticKernel.Agents.Core" Version="1.82.0" />
