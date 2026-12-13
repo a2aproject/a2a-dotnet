@@ -66,6 +66,42 @@ Keys are passed as `AgentCardKey`. `ECDsa` and `RSA` instances convert to it imp
 
 When a card object or its signatures are malformed, verification does not throw: it returns a result with `IsVerified` set to `false` and the reasons in `Errors`. Each signature entry is read on its own, so a malformed entry is reported at its index and the entries after it are still checked. An unprotected `header` must not repeat a protected header parameter or set `crit` or `b64` (RFC 7515 Section 7.2.1, RFC 7797 Section 3); such a signature fails, and `Sign` rejects such a `Header` option. Errors quote header values with control characters removed, but they still contain text from the card, so treat them as untrusted when you log them.
 
+## Verify during discovery
+
+`A2ACardResolver` does not verify signatures by default. Set `VerificationPolicy`
+to require a signature under an application-trusted key before discovery returns
+a card:
+
+```csharp
+AgentCardKeyResolver trustedKeys = (request, cancellationToken) =>
+    ValueTask.FromResult<AgentCardKey?>(trustedKeysForThisProvider.Find(request.KeyId));
+
+var discovery = new A2ACardResolver(new Uri("https://agent.example.com"), httpClient)
+{
+    VerificationPolicy = new AgentCardVerificationPolicy(trustedKeys,
+        new AgentCardVerificationOptions { AllowedAlgorithms = ["ES256"] }),
+};
+
+var card = await discovery.GetAgentCardAsync(cancellationToken);
+```
+
+As in the manual verification example, the application supplies the trusted-key
+store (`trustedKeysForThisProvider`) and owns the keys it returns. The resolver
+does not fetch key URLs advertised by the card.
+
+The policy uses the received JSON, including members the SDK model does not
+define, before deserialization or v0.3 conversion. It uses the same canonicalization
+rules and algorithm support as `AgentCardSigning.VerifyAsync`. For a v0.3 card, verification
+checks the original payload; the returned v1 representation still omits the
+original signatures because they do not sign the converted card.
+
+Unsigned cards, invalid signatures and signatures without an accepted trusted
+key cause an `A2AException`. At least one signature must satisfy the policy.
+Cancellation and trusted-key resolver failures abort discovery; they never fall
+back to accepting an unverified card. The existing response size limit applies
+before verification. Leaving `VerificationPolicy` unset preserves discovery's
+existing behavior, including accepting unsigned cards.
+
 ## Choosing keys
 
 The `kid` and `jku` in a signature come from the card, so whoever served the card chose them. The resolver decides which keys are trusted:

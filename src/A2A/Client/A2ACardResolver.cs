@@ -17,6 +17,14 @@ public sealed class A2ACardResolver
     private readonly long _maxAgentCardSize;
 
     /// <summary>
+    /// Gets or initializes the optional signature verification policy for discovered cards.
+    /// When set, discovery requires a valid signature under a trusted key, including for v0.3 cards.
+    /// Verification uses the received JSON before deserialization or version conversion.
+    /// When <see langword="null"/>, signatures are not verified.
+    /// </summary>
+    public AgentCardVerificationPolicy? VerificationPolicy { get; init; }
+
+    /// <summary>
     /// Initializes a new instance of <see cref="A2ACardResolver"/> with a 1 MiB response size limit.
     /// </summary>
     /// <param name="baseUrl">The base url of the agent's hosting service.</param>
@@ -80,9 +88,12 @@ public sealed class A2ACardResolver
     /// and after buffering and is passed to the subsequent stream read and JSON parsing.
     /// When a v0.3 card is upcast, its signatures are omitted because they bind the original
     /// v0.3 payload. Verify those signatures against the original payload, not the returned card.
+    /// If <see cref="VerificationPolicy"/> is configured, the original payload is verified before conversion.
     /// </remarks>
     /// <param name="cancellationToken">Optional cancellation token.</param>
     /// <returns>The agent card.</returns>
+    /// <exception cref="A2AException">The response could not be read or parsed, or its signature does not
+    /// satisfy the configured <see cref="VerificationPolicy"/>.</exception>
     public async Task<AgentCard> GetAgentCardAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -116,6 +127,24 @@ public sealed class A2ACardResolver
             }
 
             using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            if (VerificationPolicy is { } policy)
+            {
+                if (document.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    throw new A2AException("Agent Card signature verification requires a JSON object.");
+                }
+
+                var verification = await AgentCardSigning.VerifyAsync(
+                    document.RootElement, policy.KeyResolver, policy.Options, cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!verification.IsVerified)
+                {
+                    const string message = "Agent Card signature verification failed.";
+                    activity?.SetStatus(ActivityStatusCode.Error, message);
+                    throw new A2AException(message);
+                }
+            }
 
             try
             {

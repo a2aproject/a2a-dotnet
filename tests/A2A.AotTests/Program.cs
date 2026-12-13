@@ -310,11 +310,37 @@ static async Task VerifyAgentCardSigningAsync()
     var cardInfo = (JsonTypeInfo<AgentCard>)A2AJsonUtilities.DefaultOptions.GetTypeInfo(typeof(AgentCard));
     using var served = JsonDocument.Parse(JsonSerializer.Serialize(card, cardInfo));
     var fromJson = await AgentCardSigning.VerifyAsync(served.RootElement, resolver).ConfigureAwait(false);
+    using var discoveryHttp = new HttpClient(new AotCardHandler(served.RootElement.GetRawText()));
+    var discovery = new A2ACardResolver(new Uri("https://example.test"), discoveryHttp)
+    {
+        VerificationPolicy = new AgentCardVerificationPolicy(resolver, new() { AllowedAlgorithms = ["ES256"] }),
+    };
+    var discovered = await discovery.GetAgentCardAsync().ConfigureAwait(false);
+    if (discovered.Name != card.Name)
+    {
+        throw new InvalidOperationException("Native signed Agent Card discovery failed.");
+    }
+
     card.Description = "changed";
     var tampered = await AgentCardSigning.VerifyAsync(card, resolver).ConfigureAwait(false);
     if (!fromModel.IsVerified || !fromJson.IsVerified || tampered.IsVerified)
     {
         throw new InvalidOperationException("Native Agent Card signing or verification failed.");
+    }
+
+    using var tamperedHttp = new HttpClient(new AotCardHandler(JsonSerializer.Serialize(card, cardInfo)));
+    var tamperedDiscovery = new A2ACardResolver(new Uri("https://example.test"), tamperedHttp)
+    {
+        VerificationPolicy = new AgentCardVerificationPolicy(resolver),
+    };
+    try
+    {
+        await tamperedDiscovery.GetAgentCardAsync().ConfigureAwait(false);
+        throw new InvalidOperationException("Native discovery accepted a tampered Agent Card.");
+    }
+    catch (A2AException error) when (error.Message == "Agent Card signature verification failed.")
+    {
+        // Expected: configured discovery fails closed.
     }
 
 #if NET10_0_OR_GREATER
@@ -415,6 +441,18 @@ internal sealed class AotAgentHandler : IAgentHandler
 }
 
 internal sealed record AotCustomResult(string Value);
+
+internal sealed class AotCardHandler(string json) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        });
+    }
+}
 
 internal sealed class AotErrorHandler(string extensionUri) : HttpMessageHandler
 {
