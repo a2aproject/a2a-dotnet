@@ -8,6 +8,7 @@
 #
 # Official Releases
 # - Triggered after a GitHub Release is created
+# - Creates rel/v{major}.{minor} at the release commit if the branch does not exist
 # - Version prefix applied from Directory.Build.props
 # - Version suffix applied from Directory.Build.props
 # - Package published to GitHub package registry
@@ -144,6 +145,31 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.1
+
+      - name: Create release branch
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const tag = context.payload.release.tag_name;
+            const version = /^v?(\d+)\.(\d+)\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(tag);
+            if (!version) {
+              throw new Error(`Cannot determine release branch from tag: ${tag}`);
+            }
+
+            const branch = `rel/v${version[1]}.${version[2]}`;
+            try {
+              await github.rest.git.getRef({ ...context.repo, ref: `heads/${branch}` });
+              core.info(`Release branch ${branch} already exists; leaving it unchanged.`);
+              return;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+
+            await github.rest.git.createRef({
+              ...context.repo,
+              ref: `refs/heads/${branch}`,
+              sha: context.sha
+            });
 
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
