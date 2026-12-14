@@ -13,7 +13,7 @@
         <PackageVersion Include="Google.Api.CommonProtos" Version="2.17.0" />
         <PackageVersion Include="Grpc.Net.Client" Version="2.85.0" />
         <PackageVersion Include="Grpc.AspNetCore" Version="2.85.0" />
-        <PackageVersion Include="Grpc.Tools" Version="2.85.0" />
+        <PackageVersion Include="Grpc.Tools" Version="2.86.0" />
         <!-- Product dependencies shared -->
         <PackageVersion Include="Google.Protobuf" Version="3.36.2" />
         <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
@@ -21,12 +21,12 @@
         <PackageVersion Include="System.Net.ServerSentEvents" Version="10.0.16" />
         <!-- Testing / samples dependencies -->
         <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="10.0.16" />
-        <PackageVersion Include="JsonSchema.Net" Version="9.7.0" />
+        <PackageVersion Include="JsonSchema.Net" Version="9.7.1" />
         <PackageVersion Include="Microsoft.Extensions.AI.Abstractions" Version="11.0.1" />
         <PackageVersion Include="Microsoft.Extensions.Hosting" Version="9.0.23" />
-        <PackageVersion Include="Microsoft.SemanticKernel.Agents.Core" Version="1.82.0" />
+        <PackageVersion Include="Microsoft.SemanticKernel.Agents.Core" Version="1.83.0" />
         <PackageVersion Include="Microsoft.SemanticKernel.Agents.OpenAI" Version="1.82.0-preview" />
-        <PackageVersion Include="Microsoft.SemanticKernel.Connectors.AzureOpenAI" Version="1.82.0" />
+        <PackageVersion Include="Microsoft.SemanticKernel.Connectors.AzureOpenAI" Version="1.83.0" />
         <PackageVersion Include="Moq" Version="4.21.0" />
         <PackageVersion Include="OpenTelemetry" Version="1.12.0" />
         <PackageVersion Include="OpenTelemetry.Exporter.Console" Version="1.21.0" />
@@ -42,7 +42,7 @@
         <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
         <PackageVersion Include="System.Threading.Channels" Version="10.0.16" />
         <PackageVersion Include="xunit" Version="2.9.3" />
-        <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
+        <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
         <!-- Code analyzers -->
         <PackageVersion Include="Roslynator.Analyzers" Version="5.0.1" />
         <PackageReference Include="Roslynator.Analyzers">
