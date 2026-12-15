@@ -91,12 +91,16 @@ does not fetch key URLs advertised by the card.
 
 The policy uses the received JSON, including members the SDK model does not
 define, before deserialization or v0.3 conversion. It uses the same canonicalization
-rules and algorithm support as `AgentCardSigning.VerifyAsync`. For a v0.3 card, verification
-checks the original payload; the returned v1 representation still omits the
-original signatures because they do not sign the converted card.
+rules and algorithm support as `AgentCardSigning.VerifyAsync`. For a v0.3 card,
+the A2A 1.0 rules still apply to the original payload. Signatures made by the
+Python SDK 0.3.26 can fail verification even with a trusted key. That SDK can
+omit fields such as `preferredTransport` and `protocolVersion` when signing,
+then include them when serving the card. The returned v1 representation omits
+the original signatures because they do not sign the converted card.
 
-Unsigned cards, invalid signatures and signatures without an accepted trusted
-key cause an `A2AException`. At least one signature must satisfy the policy.
+Discovery throws an `A2AException` if no signature satisfies the policy.
+After verification, the resolver omits null and malformed
+signature entries that cannot be deserialized.
 Cancellation and trusted-key resolver failures abort discovery; they never fall
 back to accepting an unverified card. The existing response size limit applies
 before verification. Leaving `VerificationPolicy` unset preserves discovery's

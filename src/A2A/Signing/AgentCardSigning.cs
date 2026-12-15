@@ -171,14 +171,7 @@ public static class AgentCardSigning
             // Each entry is read on its own, so a malformed entry cannot hide a valid signature after it.
             foreach (var entry in value.EnumerateArray())
             {
-                try
-                {
-                    signatures.Add(new(entry.Deserialize(A2AJsonUtilities.JsonContext.Default.AgentCardSignature), null));
-                }
-                catch (Exception e) when (e is JsonException or InvalidOperationException)
-                {
-                    signatures.Add(new(null, "the signature entry is malformed."));
-                }
+                signatures.Add(new(DeserializeSignature(entry, out var error), error));
             }
         }
 
@@ -188,6 +181,20 @@ public static class AgentCardSigning
             keyResolver,
             options,
             cancellationToken);
+    }
+
+    internal static AgentCardSignature? DeserializeSignature(JsonElement entry, out string? error)
+    {
+        try
+        {
+            error = null;
+            return entry.Deserialize(A2AJsonUtilities.JsonContext.Default.AgentCardSignature);
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
+        {
+            error = "the signature entry is malformed.";
+            return null;
+        }
     }
 
     /// <summary>

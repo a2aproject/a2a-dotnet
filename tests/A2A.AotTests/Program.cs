@@ -310,13 +310,15 @@ static async Task VerifyAgentCardSigningAsync()
     var cardInfo = (JsonTypeInfo<AgentCard>)A2AJsonUtilities.DefaultOptions.GetTypeInfo(typeof(AgentCard));
     using var served = JsonDocument.Parse(JsonSerializer.Serialize(card, cardInfo));
     var fromJson = await AgentCardSigning.VerifyAsync(served.RootElement, resolver).ConfigureAwait(false);
-    using var discoveryHttp = new HttpClient(new AotCardHandler(served.RootElement.GetRawText()));
+    var discoveryJson = System.Text.Json.Nodes.JsonObject.Create(served.RootElement)!;
+    discoveryJson["signatures"]!.AsArray().Insert(0, new System.Text.Json.Nodes.JsonObject());
+    using var discoveryHttp = new HttpClient(new AotCardHandler(discoveryJson.ToJsonString()));
     var discovery = new A2ACardResolver(new Uri("https://example.test"), discoveryHttp)
     {
         VerificationPolicy = new AgentCardVerificationPolicy(resolver, new() { AllowedAlgorithms = ["ES256"] }),
     };
     var discovered = await discovery.GetAgentCardAsync().ConfigureAwait(false);
-    if (discovered.Name != card.Name)
+    if (discovered.Name != card.Name || discovered.Signatures?.Count != 1)
     {
         throw new InvalidOperationException("Native signed Agent Card discovery failed.");
     }

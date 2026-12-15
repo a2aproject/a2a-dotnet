@@ -102,6 +102,25 @@ public class A2ACardResolverVerificationTests
     }
 
     [Theory]
+    [InlineData("{}", 0)]
+    [InlineData("""{"protected":42,"signature":"invalid"}""", 1)]
+    [InlineData("null", 0)]
+    public async Task Discovery_OmitsMalformedEntriesWhenATrustedSignatureVerifies(string entry, int index)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var signedCard = SignedCard(key);
+        var json = JsonNode.Parse(Serialize(signedCard))!.AsObject();
+        json["signatures"]!.AsArray().Insert(index, JsonNode.Parse(entry));
+        using var http = CreateClient(new StringContent(json.ToJsonString()));
+        var resolver = new A2ACardResolver(new Uri("https://agent.test"), http) { VerificationPolicy = Trust(key) };
+
+        var card = await resolver.GetAgentCardAsync();
+
+        Assert.Equal(signedCard.Name, card.Name);
+        Assert.Equal(Assert.Single(signedCard.Signatures!).Signature, Assert.Single(card.Signatures!).Signature);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Discovery_VerifiesUnknownMembersBeforeModelDeserialization(bool tampered)
@@ -156,6 +175,39 @@ public class A2ACardResolverVerificationTests
             Assert.Equal("https://agent.test/rpc", Assert.Single(card.SupportedInterfaces).Url);
             Assert.Null(card.Signatures);
         }
+    }
+
+    [Fact]
+    public async Task Discovery_RejectsPythonV03SignatureUnderV1Canonicalization()
+    {
+        // Generated with a2a-sdk 0.3.26's create_agent_card_signer and verified by its create_signature_verifier.
+        // This is the served model_dump(mode="json", exclude_none=True, by_alias=True) payload.
+        const string json = """
+            {"capabilities":{},"defaultInputModes":["text/plain"],"defaultOutputModes":["text/plain"],
+             "description":"Signed by the Python v0.3 SDK","name":"Legacy Python agent",
+             "preferredTransport":"JSONRPC","protocolVersion":"0.3.0","signatures":[{
+               "protected":"eyJhbGciOiJFUzI1NiIsImtpZCI6InB5dGhvbi12MDMiLCJ0eXAiOiJKV1QifQ",
+               "signature":"5-uiGwbSKCr-2kJ7fCBl-5jPafspC3fxFVqW8xunDM4ZaUjrLn9CJGyZ44r1nDG03j7X0H7fq_aU0jiDkJ3-kQ"
+             }],"skills":[],"url":"https://agent.test/rpc","version":"1.0"}
+            """;
+        using var jwk = JsonDocument.Parse("""
+            {"kty":"EC","crv":"P-256","x":"0sh9BPQp7iOemmvz6Tk5rtxxQceKX8QyVXKQ8A4Cquc",
+             "y":"M0cyXYFiRHiKSIwY7Rj-lGun8AGadRtruqvIDwzFbmQ"}
+            """);
+        using var key = AgentCardSigning.ImportPublicJsonWebKey(jwk.RootElement);
+        using var http = CreateClient(new StringContent(json));
+        var resolver = new A2ACardResolver(new Uri("https://agent.test"), http)
+        {
+            VerificationPolicy = new((request, _) =>
+            {
+                Assert.Equal("python-v03", request.KeyId);
+                return ValueTask.FromResult<AgentCardKey?>(key);
+            }),
+        };
+
+        var error = await Assert.ThrowsAsync<A2AException>(() => resolver.GetAgentCardAsync());
+
+        Assert.Equal("Agent Card signature verification failed.", error.Message);
     }
 
     [Fact]
