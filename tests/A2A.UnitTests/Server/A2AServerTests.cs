@@ -667,6 +667,29 @@ public class A2AServerTests
     }
 
     [Fact]
+    public async Task SubscribeToTaskAsync_ThrowsUnsupportedOperation_WhenStreamingNotSupported()
+    {
+        // Arrange
+        var (server, store, _) = CreateServer(new A2AServerOptions { SupportsStreaming = false });
+        await store.SaveTaskAsync("t1", new AgentTask
+        {
+            Id = "t1",
+            ContextId = "ctx-1",
+            Status = new TaskStatus { State = TaskState.Working },
+        });
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        // Act & Assert
+        var ex = await Assert.ThrowsAsync<A2AException>(async () =>
+        {
+            await foreach (var _ in server.SubscribeToTaskAsync(new SubscribeToTaskRequest { Id = "t1" }, null, cts.Token))
+            {
+            }
+        });
+        Assert.Equal(A2AErrorCode.UnsupportedOperation, ex.ErrorCode);
+    }
+
+    [Fact]
     public async Task SubscribeToTaskAsync_ThrowsUnsupportedOperation_WhenTerminalState()
     {
         // Arrange
