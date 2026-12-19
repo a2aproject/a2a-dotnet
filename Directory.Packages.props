@@ -6,7 +6,7 @@
     <ItemGroup>
         <!-- Product dependencies netstandard -->
         <PackageVersion Include="Microsoft.Extensions.Caching.Abstractions" Version="9.0.23" />
-        <PackageVersion Include="Microsoft.VisualStudio.Threading.Analyzers" Version="18.12.1" />
+        <PackageVersion Include="Microsoft.VisualStudio.Threading.Analyzers" Version="18.13.4" />
         <PackageVersion Include="Microsoft.Extensions.ExtraAnalyzers" Version="8.0.0-rc.2.23510.2" />
         <PackageVersion Include="System.Text.Json" Version="10.0.16" />
         <!-- gRPC binding dependencies -->
