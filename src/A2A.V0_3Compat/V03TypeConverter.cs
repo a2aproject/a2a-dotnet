@@ -602,12 +602,13 @@ internal static class V03TypeConverter
 
     /// <summary>Converts a v1.0 stream response event to a v0.3 A2A event.</summary>
     /// <param name="response">The v1.0 stream response to convert.</param>
-    internal static V03.A2AEvent ToV03Event(A2A.StreamResponse response) =>
+    /// <param name="endsOnInputRequired">Whether the stream ends when the task requires input.</param>
+    internal static V03.A2AEvent ToV03Event(A2A.StreamResponse response, bool endsOnInputRequired) =>
         response.PayloadCase switch
         {
             A2A.StreamResponseCase.Task => ToV03AgentTask(response.Task!),
             A2A.StreamResponseCase.Message => ToV03Message(response.Message!),
-            A2A.StreamResponseCase.StatusUpdate => ToV03StatusUpdate(response.StatusUpdate!),
+            A2A.StreamResponseCase.StatusUpdate => ToV03StatusUpdate(response.StatusUpdate!, endsOnInputRequired),
             A2A.StreamResponseCase.ArtifactUpdate => ToV03ArtifactUpdate(response.ArtifactUpdate!),
             _ => throw new InvalidOperationException($"Unknown StreamResponse payload case: {response.PayloadCase}"),
         };
@@ -666,12 +667,16 @@ internal static class V03TypeConverter
 
     /// <summary>Converts a v1.0 task status update event to a v0.3 event.</summary>
     /// <param name="e">The v1.0 task status update event to convert.</param>
-    internal static V03.TaskStatusUpdateEvent ToV03StatusUpdate(A2A.TaskStatusUpdateEvent e) =>
+    /// <param name="endsOnInputRequired">Whether the stream ends when the task requires input.</param>
+    internal static V03.TaskStatusUpdateEvent ToV03StatusUpdate(A2A.TaskStatusUpdateEvent e, bool endsOnInputRequired) =>
         new()
         {
             TaskId = e.TaskId,
             ContextId = e.ContextId,
             Status = ToV03AgentTaskStatus(e.Status),
+            // v1.0 has no "final" field, but v0.3 requires it on the event that ends the stream.
+            Final = e.Status.State.IsTerminal() ||
+                (endsOnInputRequired && e.Status.State == A2A.TaskState.InputRequired),
             Metadata = e.Metadata,
         };
 
