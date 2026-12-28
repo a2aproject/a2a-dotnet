@@ -412,6 +412,35 @@ public class V03TypeConverterTests
         Assert.False(v1Stream.ArtifactUpdate.LastChunk);
     }
 
+    [Theory]
+    [InlineData(A2A.TaskState.Completed, false, true)]
+    [InlineData(A2A.TaskState.Failed, false, true)]
+    [InlineData(A2A.TaskState.Canceled, false, true)]
+    [InlineData(A2A.TaskState.Rejected, false, true)]
+    [InlineData(A2A.TaskState.InputRequired, false, false)]
+    [InlineData(A2A.TaskState.InputRequired, true, true)]
+    [InlineData(A2A.TaskState.AuthRequired, true, false)]
+    [InlineData(A2A.TaskState.Submitted, true, false)]
+    [InlineData(A2A.TaskState.Working, true, false)]
+    [InlineData(A2A.TaskState.Unspecified, true, false)]
+    public void ToV03Event_StatusUpdate_SetsFinal(A2A.TaskState state, bool endsOnInputRequired, bool expected)
+    {
+        var v1Event = new A2A.StreamResponse
+        {
+            StatusUpdate = new A2A.TaskStatusUpdateEvent
+            {
+                TaskId = "t-1",
+                ContextId = "c-1",
+                Status = new A2A.TaskStatus { State = state },
+            },
+        };
+
+        var statusUpdate = Assert.IsType<V03.TaskStatusUpdateEvent>(
+            V03TypeConverter.ToV03Event(v1Event, endsOnInputRequired));
+
+        Assert.Equal(expected, statusUpdate.Final);
+    }
+
     // ──── Blocking / ReturnImmediately semantic inversion ────
     // v0.3 Blocking=true  means "server should WAIT"   (blocking)
     // v1.0 ReturnImmediately=true means "server should NOT WAIT" (non-blocking)
