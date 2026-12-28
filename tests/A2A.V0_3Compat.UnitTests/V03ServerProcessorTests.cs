@@ -392,14 +392,61 @@ public class V03ServerProcessorTests
         Assert.Equal(-32601, errorEl.GetProperty("code").GetInt32()); // MethodNotFound
     }
 
+    // ── Final flag on v0.3 status updates ────────────────────────────────────
+
+    [Theory]
+    [InlineData(TaskState.Completed, "completed")]
+    [InlineData(TaskState.InputRequired, "input-required")]
+    public async Task ProcessRequestAsync_V03MessageStream_MarksLastStatusUpdateFinal(TaskState lastState, string expectedState)
+    {
+        await using var handler = CreateRequestHandler(new StreamingAgentHandler(lastState));
+        var request = CreateHttpRequest(
+            """{"jsonrpc":"2.0","method":"message/stream","id":1,"params":{"message":{"kind":"message","messageId":"m1","role":"user","parts":[{"kind":"text","text":"hi"}]}}}""",
+            version: "0.3");
+
+        var result = await V03ServerProcessor.ProcessRequestAsync(handler, request, CancellationToken.None);
+
+        Assert.Equal([("working", false), (expectedState, true)], await ExecuteAndReadStatusUpdates(result));
+    }
+
+    [Fact]
+    public async Task ProcessRequestAsync_V03Resubscribe_InputRequiredIsNotFinal()
+    {
+        await using var handler = new SubscriptionHandler(TaskState.InputRequired, TaskState.Working, TaskState.Completed);
+        var request = CreateHttpRequest(
+            """{"jsonrpc":"2.0","method":"tasks/resubscribe","id":1,"params":{"id":"t1"}}""",
+            version: "0.3");
+
+        var result = await V03ServerProcessor.ProcessRequestAsync(handler, request, CancellationToken.None);
+
+        Assert.Equal(
+            [("input-required", false), ("working", false), ("completed", true)],
+            await ExecuteAndReadStatusUpdates(result));
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────────
 
-    private static A2AServer CreateRequestHandler()
+    private static async Task<List<(string? State, bool Final)>> ExecuteAndReadStatusUpdates(IResult result)
+    {
+        var context = new DefaultHttpContext();
+        var body = new MemoryStream();
+        context.Response.Body = body;
+        await result.ExecuteAsync(context);
+
+        return Encoding.UTF8.GetString(body.ToArray())
+            .Split('\n')
+            .Where(line => line.StartsWith("data: ", StringComparison.Ordinal))
+            .Select(line => JsonSerializer.Deserialize<JsonElement>(line["data: ".Length..]).GetProperty("result"))
+            .Where(evt => evt.GetProperty("kind").GetString() == "status-update")
+            .Select(evt => (evt.GetProperty("status").GetProperty("state").GetString(), evt.GetProperty("final").GetBoolean()))
+            .ToList();
+    }
+
+    private static A2AServer CreateRequestHandler(IAgentHandler? agentHandler = null)
     {
         var notifier = new ChannelEventNotifier();
         var store = new InMemoryTaskStore();
-        var agentHandler = new MinimalAgentHandler();
-        return new A2AServer(agentHandler, store, notifier, NullLogger<A2AServer>.Instance);
+        return new A2AServer(agentHandler ?? new MinimalAgentHandler(), store, notifier, NullLogger<A2AServer>.Instance);
     }
 
     private static HttpRequest CreateHttpRequest(string json, string? version = null)
@@ -494,6 +541,42 @@ public class V03ServerProcessorTests
             var updater = new TaskUpdater(eventQueue, context.TaskId, context.ContextId);
             await updater.CancelAsync(cancellationToken: cancellationToken);
         }
+    }
+
+    private sealed class StreamingAgentHandler(TaskState lastState) : IAgentHandler
+    {
+        public async Task ExecuteAsync(RequestContext context, AgentEventQueue eventQueue, CancellationToken cancellationToken)
+        {
+            var updater = new TaskUpdater(eventQueue, context.TaskId, context.ContextId);
+            await updater.SubmitAsync(cancellationToken: cancellationToken);
+            await updater.StartWorkAsync(cancellationToken: cancellationToken);
+            if (lastState == TaskState.InputRequired)
+            {
+                await updater.RequireInputAsync(
+                    new Message { MessageId = "question", Role = Role.Agent, Parts = [Part.FromText("Which one?")] },
+                    cancellationToken: cancellationToken);
+            }
+            else
+            {
+                await updater.CompleteAsync(cancellationToken: cancellationToken);
+            }
+        }
+    }
+
+    private sealed class SubscriptionHandler(params TaskState[] states)
+        : A2AServer(new MinimalAgentHandler(), new InMemoryTaskStore(), new ChannelEventNotifier(), NullLogger<A2AServer>.Instance)
+    {
+        public override IAsyncEnumerable<StreamResponse> SubscribeToTaskAsync(
+            SubscribeToTaskRequest request, A2ARequestContext? requestContext, CancellationToken cancellationToken = default) =>
+            states.ToAsyncEnumerable().Select(state => new StreamResponse
+            {
+                StatusUpdate = new TaskStatusUpdateEvent
+                {
+                    TaskId = request.Id,
+                    ContextId = "c1",
+                    Status = new TaskStatus { State = state },
+                },
+            });
     }
 
     private sealed class RecordingRequestHandler : IA2ARequestHandler

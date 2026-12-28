@@ -464,7 +464,8 @@ public static class V03ServerProcessor
                 if (v1Request.Message.Parts.Count == 0)
                     return MakeErrorResult(rpcRequest.Id, V03.JsonRpcResponse.InvalidParamsResponse);
                 var v1Events = handler.SendStreamingMessageAsync(v1Request, null, ct);
-                return new V03JsonRpcStreamedResult(v1Events.Select(V03TypeConverter.ToV03Event), rpcRequest.Id);
+                return new V03JsonRpcStreamedResult(
+                    v1Events.Select(e => V03TypeConverter.ToV03Event(e, endsOnInputRequired: true)), rpcRequest.Id);
             }
 
             case V03.A2AMethods.TaskSubscribe:
@@ -472,7 +473,9 @@ public static class V03ServerProcessor
                 var v03Params = DeserializeParams<V03.TaskIdParams>(rpcRequest.Params.Value);
                 var subscribeRequest = new SubscribeToTaskRequest { Id = v03Params.Id };
                 var v1Events = handler.SubscribeToTaskAsync(subscribeRequest, null, ct);
-                return new V03JsonRpcStreamedResult(v1Events.Select(V03TypeConverter.ToV03Event), rpcRequest.Id);
+                // A subscription stays open while the task waits for input, until it reaches a terminal state.
+                return new V03JsonRpcStreamedResult(
+                    v1Events.Select(e => V03TypeConverter.ToV03Event(e, endsOnInputRequired: false)), rpcRequest.Id);
             }
 
             default:
