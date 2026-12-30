@@ -20,6 +20,8 @@ public sealed class A2AServerOptions
 
     /// <summary>
     /// Whether the agent supports streaming message responses. Default: true.
+    /// When false, <c>SendStreamingMessage</c> and <c>SubscribeToTask</c> fail with
+    /// <see cref="A2AErrorCode.UnsupportedOperation"/>.
     /// </summary>
     /// <remarks>
     /// <c>AddA2AAgent</c> derives this value from the registered agent card,

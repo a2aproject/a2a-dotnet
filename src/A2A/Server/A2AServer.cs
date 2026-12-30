@@ -288,6 +288,13 @@ public partial class A2AServer : IA2ARequestHandler, IAsyncDisposable
         using var activity = A2ADiagnostics.Source.StartActivity("A2AServer.SubscribeToTask", ActivityKind.Internal);
         activity?.SetTag("a2a.task.id", request.Id);
 
+        if (!_options.SupportsStreaming)
+        {
+            throw new A2AException(
+                "Streaming is not supported by this agent.",
+                A2AErrorCode.UnsupportedOperation);
+        }
+
         if (GetTaskAuthorization(requestContext) is { } authorization)
         {
             await authorization.AuthorizeAsync(request.Id, A2ATaskOperation.Subscribe, cancellationToken).ConfigureAwait(false);
