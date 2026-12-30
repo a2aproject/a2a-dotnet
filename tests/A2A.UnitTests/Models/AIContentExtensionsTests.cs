@@ -215,6 +215,21 @@ namespace A2A.UnitTests.Models
         }
 
         [Theory]
+        [InlineData("application/octet-stream", "report.bin")]
+        [InlineData("application/problem+json", "problem.json")]
+        public void DataContent_RoundTripPreservesFilename(string mediaType, string filename)
+        {
+            var content = new DataContent("{}"u8.ToArray(), mediaType) { Name = filename };
+
+            var part = content.ToPart();
+
+            Assert.NotNull(part);
+            Assert.Equal(filename, part.Filename);
+            var roundTrip = Assert.IsType<DataContent>(part.ToAIContent());
+            Assert.Equal(filename, roundTrip.Name);
+        }
+
+        [Theory]
         [InlineData("application/json")]
         [InlineData("Application/Json; charset=utf-8")]
         [InlineData("application/problem+json")]
