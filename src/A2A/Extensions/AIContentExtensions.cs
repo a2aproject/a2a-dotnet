@@ -97,7 +97,10 @@ public static class AIContentExtensions
         {
             content = new DataContent(
                 JsonSerializer.SerializeToUtf8Bytes(data, A2AJsonUtilities.DefaultOptions.GetTypeInfo(typeof(JsonElement))),
-                IsJsonMediaType(part.MediaType) ? part.MediaType! : "application/json");
+                IsJsonMediaType(part.MediaType) ? part.MediaType! : "application/json")
+            {
+                Name = part.Filename,
+            };
         }
 
         content ??= new AIContent();
@@ -144,10 +147,11 @@ public static class AIContentExtensions
                 {
                     part = Part.FromData(ParseJson(dataContent.Data));
                     part.MediaType = dataContent.MediaType;
+                    part.Filename = dataContent.Name;
                 }
                 else
                 {
-                    part = Part.FromRaw(dataContent.Data.ToArray(), dataContent.MediaType);
+                    part = Part.FromRaw(dataContent.Data.ToArray(), dataContent.MediaType, dataContent.Name);
                 }
                 break;
         }
